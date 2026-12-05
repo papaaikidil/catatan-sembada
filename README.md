@@ -42,7 +42,7 @@ Catatan lama tidak diubah.
   Penjualan. Nama yang sudah dipakai di Penjualan tidak bisa diganti dari sini supaya totalnya tetap cocok.
 - **Uang usaha & uang pribadi** (3.18, hanya pemilik): kartu "Uang usaha & pribadi" di Beranda dan layar Uang (Rincian ›).
   - Formulir **Kas** punya *Jenis catatan*: "Uang keluar/masuk" (seperti biasa, ditambah pilihan **Pakai uang**: uang usaha /
-    uang pribadi; Keluarga & pribadi otomatis uang pribadi, kategori lain uang usaha, bisa diganti) atau **Pindah uang**
+    uang pribadi; kategori yang kelompoknya ada kata "pribadi" otomatis uang pribadi, kategori lain uang usaha, bisa diganti) atau **Pindah uang**
     (uang usaha → uang pribadi, misalnya gaji mingguan pemilik, atau sebaliknya). Pencatat lain dan Apps Script lama tetap
     melihat formulir Kas yang lama.
   - **Hitung uang**: hitung uang yang benar-benar ada (tunai + saldo rekening; tabungan & e-wallet tidak ikut), terpisah atau
@@ -51,6 +51,9 @@ Catatan lama tidak diubah.
     belum dibayar saat dihitung ikut masuk begitu ditandai lunas), bayar upah, dan pindah uang. Selisih dengan catatan tersimpan.
   - **Bayar upah**: upah karyawan mengurangi uang usaha saat dibayar. Upah yang sudah dikerjakan tapi belum dibayar mengurangi
     "uang usaha bebas dipakai", begitu juga uang pribadi yang minus (terpakai dari uang usaha).
+  - **Uang pemberian untuk pribadi** (3.18.1): buat sekali di Kelola › Kategori kas: kategori "Pemberian (pribadi)", arah Masuk,
+    kelompok Lainnya… "Pemasukan pribadi". Otomatis masuk uang pribadi dan tidak ikut laba bersih maupun Rekap (bukan hasil usaha).
+    Jangan pakai "Pemasukan lain" untuk ini, karena itu menambah laba bersih.
   - Riwayat Kas menampilkan uang yang dipakai dan catatan pindah uang (bisa diubah/dihapus). Laba dan Rekap tidak berubah.
   - Data di tab baru (dibuat otomatis): **Pindah Uang**, **Hitung Uang**, **Bayar Upah**, dan tab tersembunyi **Dompet Kas**
     (pilihan uang per catatan Kas, dikunci dengan Timestamp baris Kas). Tab Kas dan isinya tidak diubah sama sekali.

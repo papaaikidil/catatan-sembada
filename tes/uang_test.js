@@ -14,6 +14,9 @@ const OUT = process.env.OUT || '/tmp/sembada-layar';
 const DOCS = path.join(__dirname, '..', 'docs');
 fs.mkdirSync(OUT, { recursive: true });
 const sheets = buatData();
+// Kategori uang pemberian (dibuat sendiri di Kelola › Kategori kas): Masuk, kelompok "Pemasukan pribadi".
+{ const d = sheets['Daftar'].data; const r = d.findIndex((x, i) => i > 0 && !x[16]); const b = r > 0 ? d[r] : (d.push(d[0].map(() => '')), d[d.length - 1]);
+  b[16] = 'Pemberian (pribadi)'; b[17] = 'Masuk'; b[18] = 'Pemasukan pribadi'; }
 const server = muat(sheets);
 server.ctx.urutkanTab_ = sh => {
   const info = server.ctx.kolomForm_(sh);
@@ -128,7 +131,26 @@ async function tungguAngka(page, usaha, pribadi, akar) {
   await isi(page, '[name=b6]', 'bensin pakai uang sendiri');
   await simpanForm(page);
   await tungguAngka(page, 5000000, 350000);
-  cek('catatan Kas: uang pribadi otomatis untuk Keluarga & pribadi, bisa dipilih sendiri untuk kategori lain');
+  // Uang pemberian: kategori Masuk berkelompok "Pemasukan pribadi" otomatis masuk uang pribadi.
+  await page.goto(ASAL + '#/isi/kas');
+  await page.waitForSelector('#formulir');
+  await page.selectOption('[name=b3]', 'Pemberian (pribadi)');
+  assert.ok(await page.$eval('input[name=b5][value="Uang pribadi"]', e => e.checked), 'pemberian = uang pribadi');
+  assert.strictEqual((await page.textContent('#b5 > .label')).trim(), 'Masuk ke');
+  await isi(page, '[name=b4]', '250000');
+  await isi(page, '[name=b6]', 'dari bapak');
+  assert.ok(/Uang masuk Rp250\.000 ke uang pribadi/.test(await page.textContent('#pratinjau')));
+  await simpanForm(page);
+  await tungguAngka(page, 5000000, 600000);
+  // Supaya angka langkah berikutnya tetap: uang pemberian dibelanjakan lagi dari uang pribadi.
+  await page.goto(ASAL + '#/isi/kas');
+  await page.waitForSelector('#formulir');
+  await page.selectOption('[name=b3]', 'Keluarga & pribadi');
+  await isi(page, '[name=b4]', '250000');
+  await isi(page, '[name=b6]', 'belanja dari uang pemberian');
+  await simpanForm(page);
+  await tungguAngka(page, 5000000, 350000);
+  cek('catatan Kas: uang pribadi otomatis untuk kategori pribadi (termasuk uang pemberian masuk), bisa dipilih sendiri untuk kategori lain');
 
   // 3. Pindah uang dari tombol di kartu: formulir Kas langsung di "Pindah uang".
   await page.click('#kotak-uang [data-ke="#/isi/kas/pindah"]');

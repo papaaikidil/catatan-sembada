@@ -1109,6 +1109,17 @@ cek('Laba bersih: laba usaha − pengembangan − cicilan − keluarga − proye
   assert.ok(P({ aksi: 'uang', token: tok }).ok);
   assert.ok(kas({ 'Tanggal': hariIni, 'Kategori': 'Keluarga & pribadi', 'Jumlah (Rp)': 10000, 'Keterangan': 'cache' }).ok);
   assert.strictEqual(P({ aksi: 'uang', token: tok }).uang.pribadi, pribadiAkhir - 10000, 'uang dihitung ulang setelah catatan baru');
+  // Uang pemberian untuk pribadi: kategori Masuk dengan kelompok buatan sendiri "Pemasukan pribadi".
+  // Otomatis masuk uang pribadi, tidak menambah laba bersih (bukan hasil usaha).
+  const d = sh['Daftar'].data;
+  const kosongD = d[0].map(() => '');
+  const barisKat = kosongD.slice(); barisKat[16] = 'Pemberian (pribadi)'; barisKat[17] = 'Masuk'; barisKat[18] = 'Pemasukan pribadi';
+  const iKat = d.findIndex((r, i) => i > 0 && !r[16]);
+  if (iKat > 0) { d[iKat][16] = barisKat[16]; d[iKat][17] = barisKat[17]; d[iKat][18] = barisKat[18]; } else d.push(barisKat);
+  const lbSebelum = P({ aksi: 'ringkasan', token: tok, segar: true }).minggu[0].labaBersih;
+  assert.ok(kas({ 'Tanggal': hariIni, 'Kategori': 'Pemberian (pribadi)', 'Jumlah (Rp)': 500000, 'Keterangan': 'dari bapak' }).ok);
+  assert.strictEqual(uang().pribadi, pribadiAkhir - 10000 + 500000, 'pemberian otomatis menambah uang pribadi');
+  assert.strictEqual(P({ aksi: 'ringkasan', token: tok, segar: true }).minggu[0].labaBersih, lbSebelum, 'pemberian pribadi tidak menambah laba bersih');
 }
 cek('Uang usaha & pribadi: dompet Kas di tab terpisah, pindah uang lewat Kas, hitung uang (terpisah/jadi satu), bayar upah, penjualan lunas belakangan, hanya pemilik');
 

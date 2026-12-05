@@ -3084,7 +3084,8 @@ function suplierHapus_(ss, akses, req) {
 // ---------------------------------------------------------------- UANG USAHA & UANG PRIBADI (aplikasi 3.18)
 // Dua "dompet" milik pemilik: uang usaha dan uang pribadi. Tab Kas, rumus Rekap, dan hitungan laba tidak diubah.
 //  - Dompet setiap catatan Kas disimpan di tab tersembunyi "Dompet Kas" dengan kunci Timestamp baris Kas (tetap sama walau
-//    catatan diubah atau tab diurutkan). Catatan tanpa pilihan: kelompok Keluarga & pribadi = uang pribadi, lainnya = uang usaha.
+//    catatan diubah atau tab diurutkan). Catatan tanpa pilihan: kelompok yang namanya ada kata "pribadi" (Keluarga & pribadi,
+//    atau kelompok buatan sendiri seperti "Pemasukan pribadi" untuk uang pemberian) = uang pribadi, lainnya = uang usaha.
 //  - "Pindah Uang": dari uang usaha ke uang pribadi (misalnya gaji pemilik) atau sebaliknya. Diisi dari formulir Kas.
 //  - "Hitung Uang": uang yang benar-benar ada saat dihitung, jadi patokan. Saldo = hitungan terakhir + uang masuk/keluar sesudahnya.
 //  - "Bayar Upah": upah karyawan mengurangi uang usaha saat dibayar, bukan saat bekerja. Upah yang sudah dikerjakan tapi
@@ -3109,7 +3110,7 @@ var REV_UANG = 'ua20261205';
 var GALAT_UANG_PEMILIK = 'Uang usaha & uang pribadi hanya untuk pemilik.';
 
 function kunciW_(v) { return adalahTanggal_(v) ? 'w' + v.getTime() : ''; }
-function dompetBawaan_(kel) { return kel === 'Keluarga & pribadi' ? 'Pribadi' : 'Usaha'; }
+function dompetBawaan_(kel) { return /pribadi/i.test(kel || '') ? 'Pribadi' : 'Usaha'; }
 function urutBaru_(a, b) { return a.tgl < b.tgl ? 1 : a.tgl > b.tgl ? -1 : (b.w || 0) - (a.w || 0); }
 function jumlahkan_(xs, k) { return xs.reduce(function (t, x) { return t + (x[k] || 0); }, 0); }
 

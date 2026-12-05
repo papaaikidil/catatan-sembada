@@ -689,7 +689,7 @@
         {j: 'daftar', h: 'Kategori', sumber: 'kategori', mode: [JENIS_KAS[0]]},
         {j: 'rupiah', h: 'Jumlah (Rp)'},
         {j: 'pilih', h: 'Dompet', label: 'Pakai uang', opsi: LABEL_DOMPET, mode: [JENIS_KAS[0]], hanya: dukungDompet,
-          bantuan: 'Uang siapa yang dipakai. Keluarga & pribadi otomatis uang pribadi; yang lain uang usaha.'},
+          bantuan: 'Uang siapa yang dipakai. Kategori pribadi otomatis uang pribadi; yang lain uang usaha.'},
         {j: 'teks', h: 'Keterangan', wajib: function (n) { return n['Jenis'] !== JENIS_KAS[1]; },
           bantuan: 'Untuk apa uangnya, contoh: kayu bakar 1 pikap, atau gaji mingguan.'}
       ],
@@ -2980,7 +2980,8 @@
     // Kas: uang usaha / uang pribadi ikut kategori (Keluarga & pribadi = uang pribadi) sampai dipilih sendiri.
     var iKat = urutanB.indexOf('Kategori'), iDompet = urutanB.indexOf('Dompet');
     var infoKategori = function (kat) { return kat ? cariInduk('Kategori Kas', 'Kategori', kat) : null; };
-    var dompetUntuk = function (kat) { var k = infoKategori(kat); return k && k.nilai['Kelompok'] === 'Keluarga & pribadi' ? LABEL_DOMPET[1] : LABEL_DOMPET[0]; };
+    // Kelompok yang namanya ada kata "pribadi" (Keluarga & pribadi, Pemasukan pribadi, ...) = uang pribadi.
+    var dompetUntuk = function (kat) { var k = infoKategori(kat); return k && /pribadi/i.test(k.nilai['Kelompok'] || '') ? LABEL_DOMPET[1] : LABEL_DOMPET[0]; };
     var dompetDisentuh = !!ubah || (!!draf['Dompet'] && draf['Dompet'] !== dompetUntuk(draf['Kategori']));
     var aturDompet = function () {
       if (iDompet < 0) return;
