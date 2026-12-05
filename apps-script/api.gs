@@ -22,6 +22,9 @@
 //    catatan). Total pembelian dihitung dari tab Penjualan menurut nama pembeli; Penjualan tidak diubah.
 //  - Tab "Data Supplier" (aplikasi 3.15): kontak supplier (nama, supplier apa, No HP, alamat, catatan). Hanya buku kontak,
 //    tidak dihubungkan ke catatan lain.
+//  - Uang usaha & uang pribadi (aplikasi 3.18): setiap catatan Kas memilih dompet (tab tersembunyi "Dompet Kas"),
+//    pindah uang antar dompet (tab "Pindah Uang"), hitung uang (tab "Hitung Uang"), dan bayar upah (tab "Bayar Upah").
+//    Tab Kas, rumus Rekap, dan laba tidak berubah: dompet hanya dipakai untuk saldo uang.
 //  - Alat suling, karyawan, tarif upah, daftar pilihan, produk, dan kategori kas diatur dari aplikasi.
 //  - Catatan lama, rumus Rekap, Dashboard, dan HPP tidak diubah oleh kode ini.
 // =====================================================================
@@ -127,7 +130,8 @@ function keluaranJson_(o) {
 }
 
 // Aksi yang hanya membaca. Aksi lain (simpan, ubah, hapus, kelola, timbang, batas, ...) membuang cache ringkasan.
-var AKSI_BACA = {masuk: 1, keluar: 1, config: 1, logo: 1, terbaru: 1, ringkasan: 1, stok: 1, batas: 1, penggunaDaftar: 1, bon: 1, pembeli: 1, suplier: 1};
+var AKSI_BACA = {masuk: 1, keluar: 1, config: 1, logo: 1, terbaru: 1, ringkasan: 1, stok: 1, batas: 1, penggunaDaftar: 1, bon: 1, pembeli: 1, suplier: 1,
+  uang: 1};
 
 function layani_(ss, req) {
   var hasil = layaniInti_(ss, req);
@@ -177,6 +181,9 @@ function layaniInti_(ss, req) {
     case 'suplier': return suplierDaftar_(ss, akses);
     case 'suplierSimpan': return suplierSimpan_(ss, akses, req);
     case 'suplierHapus': return suplierHapus_(ss, akses, req);
+    case 'uang': return uangCepat_(ss, akses, req);
+    case 'uangHitung': return denganKunci_(function () { return uangHitung_(ss, akses, req); });
+    case 'uangBayarUpah': return denganKunci_(function () { return uangBayarUpah_(ss, akses, req); });
     case 'batas': return batas_(ss, akses);
     case 'batasSimpan': return denganKunci_(function () { return batasSimpan_(ss, akses, req); });
   }
@@ -1071,7 +1078,7 @@ function config_(ss, akses) {
         return {id: m.id, nilai: m.nilai, aktif: m.aktif};
       });
   });
-  return {ok: true, versiApi: API_VERSI, akses: akses, master: master,
+  return {ok: true, versiApi: API_VERSI, akses: akses, master: master, fitur: {dompet: true},
     skema: akses.admin ? skemaMaster_(definisiMaster_(ss)) : null,
     pengaturan: {namaUsaha: app.namaUsaha || 'Sembada Karya Wangi', namaAplikasi: app.namaAplikasi || 'Catatan Sembada', awalMinggu: 'Senin'},
     tampilan: jsonAman_(app.tampilanV7 || '{}', {}), logoTanda: tandaLogo_(app.logo || '')};
@@ -1134,6 +1141,8 @@ function simpan_(ss, akses, req) {
       hasil = simpanProduksi_(ss, akses, req, id);
     } else if (tab === SH_LAPORAN) {
       hasil = simpanLaporan_(ss, akses, req.nilai || {});
+    } else if (tab === 'Kas') {
+      hasil = simpanKas_(ss, akses, req);
     } else {
       hasil = simpanUmum_(ss, tab, req.nilai || {});
     }
@@ -1143,7 +1152,8 @@ function simpan_(ss, akses, req) {
       while (JSON.stringify(ids).length > 8000) ids.shift();       // batas 9 KB per nilai
       props.setProperty('idMasuk', JSON.stringify(ids));
     }
-    if (hasil.ok && !hasil.dobel) catatLog_(ss, 'Tambah', tab, '', '', ringkasIsian_(req), akses.nama);
+    if (hasil.ok && !hasil.dobel && !hasil.sudahDicatat) catatLog_(ss, 'Tambah', tab, '', '', ringkasIsian_(req), akses.nama);
+    delete hasil.waktu; delete hasil.sudahDicatat;
     return hasil;
   } finally {
     lock.releaseLock();
@@ -1171,8 +1181,9 @@ function simpanUmum_(ss, tab, nilai) {
   formatJam_(sh, 2, info.kepala);
   sh.getRange(2, 2, 1, baris.isi.length).setValues([baris.isi]);
   SpreadsheetApp.flush();
+  var waktu = sh.getRange(2, 2).getValue();      // Timestamp seperti tersimpan di Sheet (kunci dompet Kas)
   rapikan_(sh, info.lastCol);
-  return {ok: true};
+  return {ok: true, waktu: waktu};
 }
 
 // Kolom jam (Mulai/Selesai nyuling) diformat teks supaya "07:30" tidak diubah Sheet menjadi angka waktu.
@@ -1595,17 +1606,32 @@ function terbaru_(ss, akses, req) {
   var data = [];
   semua.forEach(function (r, i) {
     if (teks_(r[1]) === '' && teks_(r[2]) === '') return;
-    data.push({r: r, urut: i, tgl: tglKunci_(r[2])});
+    data.push({r: r, urut: i, tgl: tglKunci_(r[2]), w: waktuMs_(r[1])});
   });
   data.sort(function (a, b) { return a.tgl < b.tgl ? 1 : a.tgl > b.tgl ? -1 : a.urut - b.urut; });
+  // Kas milik pemilik: dompet setiap catatan, dan catatan pindah uang ikut tampil di antaranya.
+  var dompet = tab === 'Kas' && akses.pemilik ? petaDompetKas_(ss) : null;
+  var petaKat = dompet ? petaKategoriKas_(ss) : null;
+  if (dompet) {
+    data = gabungUrut_(data, bacaPindah_(ss).sort(urutBaru_).map(function (p) { return {pindah: p, tgl: p.tgl, w: p.w}; }));
+  }
+  var iKel = kepala.indexOf('Kelompok'), iKat = kepala.indexOf('Kategori');
   var rahasia = (akses.pemilik || akses.admin) ? [] : ['Upah (Rp)', 'Pos upah'];
   var hasil = data.slice(0, n).map(function (d) {
+    if (d.pindah) return {id: 'p:' + d.pindah.id, nilai: nilaiPindah_(d.pindah)};
     var nilai = {};
     kepala.forEach(function (h, j) { if (h && rahasia.indexOf(h) < 0) nilai[h] = nilaiUntukAplikasi_(h, d.r[j]); });
+    if (dompet) {
+      var kunci = kunciW_(d.r[1]);
+      var kel = (iKel >= 0 ? teks_(d.r[iKel]) : '') || ((petaKat[iKat >= 0 ? teks_(d.r[iKat]) : ''] || {}).kel || '');
+      nilai['Dompet'] = (kunci && dompet[kunci]) || dompetBawaan_(kel);
+    }
     var id = tab === 'Produksi Suling' ? teks_(d.r[iId]) : 'r' + (d.urut + 2) + '|' + tandaBaris_(d.r.slice(1, 1 + nIsi));
     return {id: id, nilai: nilai};
   });
-  return {ok: true, tab: tab, kepala: kepala.filter(function (h) { return rahasia.indexOf(h) < 0; }), total: data.length, data: hasil};
+  var kepalaKirim = kepala.filter(function (h) { return rahasia.indexOf(h) < 0; });
+  if (dompet && kepalaKirim.indexOf('Dompet') < 0) kepalaKirim.push('Dompet');
+  return {ok: true, tab: tab, kepala: kepalaKirim, total: data.length, data: hasil};
 }
 
 // ---------------------------------------------------------------- UBAH & HAPUS CATATAN
@@ -1629,6 +1655,16 @@ function ubah_(ss, akses, req) {
   var tab = teks_(req.tab);
   if (URUTAN_TAB.indexOf(tab) < 0) return {ok: false, galat: 'Catatan tidak dikenal.'};
   var nilai = req.nilai || {};
+  if (tab === 'Kas' && /^p:/.test(teks_(req.id))) return denganKunci_(function () { return ubahPindah_(ss, akses, req); });
+  // Dompet catatan Kas tidak ada di tab Kas: disimpan terpisah di tab Dompet Kas.
+  var dompetBaru = '';
+  if (tab === 'Kas' && nilai['Dompet'] !== undefined) {
+    dompetBaru = teks_(nilai['Dompet']);
+    if (dompetBaru && DOMPET.indexOf(dompetBaru) < 0) return {ok: false, galat: 'Pilihan uang tidak dikenal: ' + dompetBaru + '.'};
+    var tanpaDompet = {};
+    Object.keys(nilai).forEach(function (k) { if (k !== 'Dompet') tanpaDompet[k] = nilai[k]; });
+    nilai = tanpaDompet;
+  }
   return denganKunci_(function () {
     if (tab === 'Produksi Suling') return ubahProduksi_(ss, akses, req);
     var sh = sheetTab_(ss, tab);
@@ -1664,6 +1700,7 @@ function ubah_(ss, akses, req) {
     }
     sh.getRange(r, 2, 1, baru.length).setValues([baru]);
     SpreadsheetApp.flush();
+    if (dompetBaru && akses.pemilik) tulisDompetKas_(ss, lama[0], dompetBaru, akses.nama);
     if (typeof urutkanTab_ === 'function') urutkanTab_(sh);
     catatLog_(ss, 'Ubah', tab, r, JSON.stringify(nilaiMentah_(info.kepala, lama)), JSON.stringify(nilaiMentah_(info.kepala, baru)), akses.nama);
     return {ok: true};
@@ -1730,6 +1767,7 @@ function hapus_(ss, akses, req) {
   if (!akses.admin) return {ok: false, galat: 'Hanya pemilik atau pengguna yang boleh mengatur yang bisa menghapus catatan.'};
   var tab = teks_(req.tab);
   if (URUTAN_TAB.indexOf(tab) < 0) return {ok: false, galat: 'Catatan tidak dikenal.'};
+  if (tab === 'Kas' && /^p:/.test(teks_(req.id))) return denganKunci_(function () { return hapusPindah_(ss, akses, req); });
   return denganKunci_(function () {
     var sh = sheetTab_(ss, tab);
     if (!sh) return {ok: false, kode: 'BERUBAH', galat: 'Catatan ini sudah terhapus. Muat ulang Riwayat.'};
@@ -1747,6 +1785,7 @@ function hapus_(ss, akses, req) {
     var lama = sh.getRange(r, 2, 1, kepala.length).getValues()[0];
     if (tab === 'Kas' && POLA_KAS_BON.test(String(lama[kepala.indexOf('Keterangan')] || ''))) return {ok: false, galat: GALAT_KAS_BON};
     sh.deleteRow(r);
+    if (tab === 'Kas') hapusDompetKas_(ss, lama[0]);
     catatLog_(ss, 'Hapus', tab, r, JSON.stringify(nilaiMentah_(kepala, lama)), '', akses.nama);
     return {ok: true};
   });
@@ -1827,7 +1866,11 @@ function ringkasanCepat_(ss, akses, req) {
 }
 
 function hapusCacheRingkasan_() {
-  try { CacheService.getScriptCache().remove(REV_RINGKASAN + '_n'); } catch (e) { /* cache tidak wajib */ }
+  try {
+    var cache = CacheService.getScriptCache();
+    cache.remove(REV_RINGKASAN + '_n');
+    cache.remove(REV_UANG + '_n');
+  } catch (e) { /* cache tidak wajib */ }
 }
 
 // Nilai cache maksimal 100KB, jadi teks dipotong-potong. Kunci _n (jumlah potongan) ditulis bersama potongannya.
@@ -3036,6 +3079,393 @@ function suplierHapus_(ss, akses, req) {
     return {ok: true};
   });
   return hasil.ok ? suplierDaftar_(ss, akses) : hasil;
+}
+
+// ---------------------------------------------------------------- UANG USAHA & UANG PRIBADI (aplikasi 3.18)
+// Dua "dompet" milik pemilik: uang usaha dan uang pribadi. Tab Kas, rumus Rekap, dan hitungan laba tidak diubah.
+//  - Dompet setiap catatan Kas disimpan di tab tersembunyi "Dompet Kas" dengan kunci Timestamp baris Kas (tetap sama walau
+//    catatan diubah atau tab diurutkan). Catatan tanpa pilihan: kelompok Keluarga & pribadi = uang pribadi, lainnya = uang usaha.
+//  - "Pindah Uang": dari uang usaha ke uang pribadi (misalnya gaji pemilik) atau sebaliknya. Diisi dari formulir Kas.
+//  - "Hitung Uang": uang yang benar-benar ada saat dihitung, jadi patokan. Saldo = hitungan terakhir + uang masuk/keluar sesudahnya.
+//  - "Bayar Upah": upah karyawan mengurangi uang usaha saat dibayar, bukan saat bekerja. Upah yang sudah dikerjakan tapi
+//    belum dibayar dihitung terpisah: tidak mengurangi uang yang ada, tapi mengurangi uang yang bebas dipakai.
+// Uang usaha sesudah hitungan: + penjualan yang sudah dibayar, − uang beli bahan (uang dibawa − uang sisa), − bayar upah,
+// ± catatan Kas yang memakai uang usaha, ± pindah uang. Uang pribadi: ± catatan Kas yang memakai uang pribadi, ± pindah uang.
+// "Sesudah hitungan" = tanggalnya sesudah tanggal hitungan, atau tanggalnya sama dan dicatat sesudah hitungan disimpan.
+// Penjualan yang belum dibayar saat dihitung ikut dihitung begitu ditandai lunas (daftarnya disimpan di baris hitungan).
+var SH_DOMPET_KAS = 'Dompet Kas';
+var KEPALA_DOMPET_KAS = ['Kunci kas', 'Dompet', 'Timestamp', 'Diubah oleh'];
+var SH_PINDAH = 'Pindah Uang';
+var KEPALA_PINDAH = ['ID', 'Timestamp', 'Tanggal', 'Dari', 'Ke', 'Jumlah (Rp)', 'Keterangan', 'Diisi oleh'];
+var SH_HITUNG_UANG = 'Hitung Uang';
+var KEPALA_HITUNG_UANG = ['ID', 'Timestamp', 'Tanggal', 'Cara', 'Uang usaha (Rp)', 'Uang pribadi (Rp)', 'Total dihitung (Rp)',
+  'Upah belum dibayar (Rp)', 'Usaha menurut catatan (Rp)', 'Pribadi menurut catatan (Rp)', 'Selisih (Rp)', 'Penjualan belum lunas',
+  'Keterangan', 'Diisi oleh'];
+var SH_BAYAR_UPAH = 'Bayar Upah';
+var KEPALA_BAYAR_UPAH = ['ID', 'Timestamp', 'Tanggal', 'Jumlah (Rp)', 'Keterangan', 'Diisi oleh'];
+var DOMPET = ['Usaha', 'Pribadi'];
+var CARA_HITUNG_UANG = ['Terpisah', 'Jadi satu'];
+var REV_UANG = 'ua20261205';
+var GALAT_UANG_PEMILIK = 'Uang usaha & uang pribadi hanya untuk pemilik.';
+
+function kunciW_(v) { return adalahTanggal_(v) ? 'w' + v.getTime() : ''; }
+function dompetBawaan_(kel) { return kel === 'Keluarga & pribadi' ? 'Pribadi' : 'Usaha'; }
+function urutBaru_(a, b) { return a.tgl < b.tgl ? 1 : a.tgl > b.tgl ? -1 : (b.w || 0) - (a.w || 0); }
+function jumlahkan_(xs, k) { return xs.reduce(function (t, x) { return t + (x[k] || 0); }, 0); }
+
+function petaKategoriKas_(ss) {
+  var peta = {};
+  bacaMaster_(ss, 'Kategori Kas').forEach(function (m) { peta[teks_(m.nilai['Kategori'])] = {kel: teks_(m.nilai['Kelompok']), arah: teks_(m.nilai['Arah'])}; });
+  return peta;
+}
+
+function petaDompetKas_(ss) {
+  var peta = {};
+  bacaKolom_(ss, SH_DOMPET_KAS, ['Kunci kas', 'Dompet']).forEach(function (r) {
+    var k = teks_(r[0]);
+    if (k && DOMPET.indexOf(teks_(r[1])) >= 0) peta[k] = teks_(r[1]);
+  });
+  return peta;
+}
+
+function siapkanTabUang_(ss, nama, kepala, sembunyi) {
+  var sh = ss.getSheetByName(nama);
+  if (sh) return sh;
+  sh = ss.insertSheet(nama);
+  sh.getRange(1, 1, 1, kepala.length).setValues([kepala]).setFontWeight('bold');
+  sh.setFrozenRows(1);
+  if (sembunyi) sh.hideSheet();
+  catatLog_(ss, 'Buat tab', nama, '', '', kepala.join(', '), 'Sistem');
+  return sh;
+}
+
+// Menulis satu baris: baris baru di bawah, atau menimpa baris yang ada. Teks tetap teks; tanggal dan rupiah diformat.
+function tulisBarisUang_(sh, isi, baris) {
+  var kepala = kepalaSheet_(sh);
+  var r = baris || sh.getLastRow() + 1;
+  pastikanBaris_(sh, r);
+  sh.getRange(r, 1, 1, kepala.length).setNumberFormat('@');
+  formatBarisBon_(sh, r, kepala);
+  sh.getRange(r, 1, 1, kepala.length).setValues([kepala.map(function (h) { return isi[h] === undefined ? '' : isi[h]; })]);
+  return r;
+}
+
+// ---- Dompet catatan Kas
+function tulisDompetKas_(ss, waktu, dompet, oleh) {
+  var k = kunciW_(waktu);
+  if (!k || DOMPET.indexOf(dompet) < 0) return;
+  var sh = siapkanTabUang_(ss, SH_DOMPET_KAS, KEPALA_DOMPET_KAS, true);
+  var ada = 0;
+  bacaKolom_(ss, SH_DOMPET_KAS, ['Kunci kas']).forEach(function (r, i) { if (!ada && teks_(r[0]) === k) ada = i + 2; });
+  tulisBarisUang_(sh, {'Kunci kas': k, 'Dompet': dompet, 'Timestamp': new Date(), 'Diubah oleh': oleh}, ada);
+}
+
+function hapusDompetKas_(ss, waktu) {
+  var k = kunciW_(waktu), sh = ss.getSheetByName(SH_DOMPET_KAS);
+  if (!k || !sh) return;
+  var semua = bacaKolom_(ss, SH_DOMPET_KAS, ['Kunci kas']);
+  for (var i = semua.length - 1; i >= 0; i--) if (teks_(semua[i][0]) === k) sh.deleteRow(i + 2);
+}
+
+// Isian Kas dari aplikasi: kolom Kas biasa + "Dompet" (Usaha/Pribadi), atau pindah uang (req.jenis = 'pindah').
+function simpanKas_(ss, akses, req) {
+  var nilai = req.nilai || {};
+  if (teks_(req.jenis) === 'pindah') return simpanPindah_(ss, akses, nilai);
+  var isi = {}, dompet = '';
+  Object.keys(nilai).forEach(function (k) { if (k === 'Dompet') dompet = teks_(nilai[k]); else isi[k] = nilai[k]; });
+  if (dompet && DOMPET.indexOf(dompet) < 0) return {ok: false, galat: 'Pilihan uang tidak dikenal: ' + dompet + '.'};
+  var hasil = simpanUmum_(ss, 'Kas', isi);
+  if (hasil.ok && dompet && akses.pemilik) tulisDompetKas_(ss, hasil.waktu, dompet, akses.nama);
+  return hasil;
+}
+
+// ---- Pindah uang
+function bacaPindah_(ss) {
+  return bacaTabel_(ss.getSheetByName(SH_PINDAH)).map(function (x) {
+    var v = x.v;
+    return {baris: x.baris, id: teks_(v['ID']), waktu: v['Timestamp'], w: waktuMs_(v['Timestamp']), tgl: tglKunci_(v['Tanggal']),
+      dari: teks_(v['Dari']), ke: teks_(v['Ke']), jumlah: angka_(v['Jumlah (Rp)']), ket: teks_(v['Keterangan']), oleh: teks_(v['Diisi oleh'])};
+  }).filter(function (p) { return p.tgl && DOMPET.indexOf(p.dari) >= 0 && DOMPET.indexOf(p.ke) >= 0 && p.dari !== p.ke; });
+}
+
+function cekPindah_(nilai) {
+  var tgl = teks_(nilai['Tanggal']);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(tgl)) return {galat: 'Tanggal wajib diisi.'};
+  if (galatTanggal_(tgl)) return {galat: galatTanggal_(tgl)};
+  var dari = teks_(nilai['Dari']);
+  if (DOMPET.indexOf(dari) < 0) return {galat: 'Pilih uangnya dipindah dari mana.'};
+  var jumlah = angka_(nilai['Jumlah (Rp)']);
+  if (!(jumlah > 0)) return {galat: 'Jumlah tidak boleh 0.'};
+  return {tgl: tgl, dari: dari, ke: dari === 'Usaha' ? 'Pribadi' : 'Usaha', jumlah: Math.round(jumlah), ket: teks_(nilai['Keterangan']).slice(0, 300)};
+}
+
+function simpanPindah_(ss, akses, nilai) {
+  if (!akses.pemilik) return {ok: false, galat: GALAT_UANG_PEMILIK};
+  var p = cekPindah_(nilai);
+  if (p.galat) return {ok: false, galat: p.galat};
+  var sh = siapkanTabUang_(ss, SH_PINDAH, KEPALA_PINDAH);
+  var isi = {'ID': idBaru_(), 'Timestamp': new Date(), 'Tanggal': tglDariIso_(p.tgl), 'Dari': p.dari, 'Ke': p.ke, 'Jumlah (Rp)': p.jumlah,
+    'Keterangan': p.ket, 'Diisi oleh': akses.nama};
+  var r = tulisBarisUang_(sh, isi);
+  catatLog_(ss, 'Tambah pindah uang', SH_PINDAH, r, '', JSON.stringify(p), akses.nama);
+  return {ok: true, sudahDicatat: true};
+}
+
+function cariPindah_(ss, id) {
+  var x = teks_(id).replace(/^p:/, '');
+  return bacaPindah_(ss).filter(function (p) { return p.id === x; })[0] || null;
+}
+
+function ubahPindah_(ss, akses, req) {
+  if (!akses.pemilik) return {ok: false, galat: GALAT_UANG_PEMILIK};
+  var lama = cariPindah_(ss, req.id);
+  if (!lama) return {ok: false, kode: 'BERUBAH', galat: 'Catatan pindah uang ini sudah berubah atau terhapus. Muat ulang Riwayat, lalu coba lagi.'};
+  var p = cekPindah_(req.nilai || {});
+  if (p.galat) return {ok: false, galat: p.galat};
+  tulisBarisUang_(ss.getSheetByName(SH_PINDAH), {'ID': lama.id, 'Timestamp': lama.waktu, 'Tanggal': tglDariIso_(p.tgl), 'Dari': p.dari, 'Ke': p.ke,
+    'Jumlah (Rp)': p.jumlah, 'Keterangan': p.ket, 'Diisi oleh': lama.oleh}, lama.baris);
+  catatLog_(ss, 'Ubah pindah uang', SH_PINDAH, lama.baris, JSON.stringify({tgl: lama.tgl, dari: lama.dari, jumlah: lama.jumlah, ket: lama.ket}),
+    JSON.stringify(p), akses.nama);
+  return {ok: true};
+}
+
+function hapusPindah_(ss, akses, req) {
+  if (!akses.pemilik) return {ok: false, galat: GALAT_UANG_PEMILIK};
+  var lama = cariPindah_(ss, req.id);
+  if (!lama) return {ok: false, kode: 'BERUBAH', galat: 'Catatan pindah uang ini sudah terhapus. Muat ulang Riwayat.'};
+  ss.getSheetByName(SH_PINDAH).deleteRow(lama.baris);
+  catatLog_(ss, 'Hapus pindah uang', SH_PINDAH, lama.baris, JSON.stringify({tgl: lama.tgl, dari: lama.dari, ke: lama.ke, jumlah: lama.jumlah, ket: lama.ket}),
+    '', akses.nama);
+  return {ok: true};
+}
+
+// Pindah uang di Riwayat Kas (id "p:<ID>"), nilainya disusun seperti baris Kas.
+function nilaiPindah_(p) {
+  return {'Timestamp': adalahTanggal_(p.waktu) ? Utilities.formatDate(p.waktu, API_ZONA, 'dd/MM/yyyy HH:mm') : '', 'Tanggal': p.tgl,
+    'Kategori': 'Pindah uang', 'Jumlah (Rp)': p.jumlah, 'Keterangan': p.ket, 'Dompet': p.dari + ' → ' + p.ke,
+    'Jenis': 'Pindah uang', 'Dari': p.dari, 'Ke': p.ke, 'Diisi oleh': p.oleh};
+}
+
+// Dua daftar yang sudah urut (tanggal terbaru dulu) digabung; tanggal sama: yang dicatat belakangan dulu.
+function gabungUrut_(a, b) {
+  var out = [], i = 0, j = 0;
+  while (i < a.length || j < b.length) {
+    if (j >= b.length) out.push(a[i++]);
+    else if (i >= a.length) out.push(b[j++]);
+    else if (a[i].tgl !== b[j].tgl) out.push(a[i].tgl > b[j].tgl ? a[i++] : b[j++]);
+    else out.push(b[j].w > a[i].w ? b[j++] : a[i++]);
+  }
+  return out;
+}
+
+// ---- Hitung uang & bayar upah
+function bacaHitungUang_(ss) {
+  return bacaTabel_(ss.getSheetByName(SH_HITUNG_UANG)).map(function (x) {
+    var v = x.v;
+    var n = function (h) { return teks_(v[h]) === '' ? null : angka_(v[h]); };
+    return {baris: x.baris, id: teks_(v['ID']), waktu: v['Timestamp'], w: waktuMs_(v['Timestamp']), tgl: tglKunci_(v['Tanggal']),
+      cara: CARA_HITUNG_UANG.indexOf(teks_(v['Cara'])) >= 0 ? teks_(v['Cara']) : 'Terpisah',
+      usaha: angka_(v['Uang usaha (Rp)']), pribadi: angka_(v['Uang pribadi (Rp)']), total: n('Total dihitung (Rp)'),
+      upah: angka_(v['Upah belum dibayar (Rp)']), usahaCatatan: n('Usaha menurut catatan (Rp)'), pribadiCatatan: n('Pribadi menurut catatan (Rp)'),
+      selisih: n('Selisih (Rp)'), belumLunas: teks_(v['Penjualan belum lunas']).split(',').map(teks_).filter(function (k) { return k; }),
+      ket: teks_(v['Keterangan']), oleh: teks_(v['Diisi oleh'])};
+  }).filter(function (h) { return h.tgl; });
+}
+
+function bacaBayarUpah_(ss) {
+  return bacaTabel_(ss.getSheetByName(SH_BAYAR_UPAH)).map(function (x) {
+    var v = x.v;
+    return {baris: x.baris, id: teks_(v['ID']), waktu: v['Timestamp'], w: waktuMs_(v['Timestamp']), tgl: tglKunci_(v['Tanggal']),
+      jumlah: angka_(v['Jumlah (Rp)']), ket: teks_(v['Keterangan']), oleh: teks_(v['Diisi oleh'])};
+  }).filter(function (b) { return b.tgl; });
+}
+
+// Semua uang masuk/keluar dari catatan (ev), upah yang dikerjakan (upah), dan penjualan yang belum dibayar (piutang).
+function kejadianUang_(ss) {
+  var ev = [], upah = [], piutang = [];
+  var kat = petaKategoriKas_(ss), dompet = petaDompetKas_(ss);
+  bacaKolom_(ss, 'Kas', ['Timestamp', 'Tanggal', 'Kategori', 'Jumlah (Rp)', 'Keterangan', 'Kelompok', 'Arah']).forEach(function (r) {
+    var t = tglKunci_(r[1]), rp = angka_(r[3]);
+    if (!t || !rp) return;
+    var k = kat[teks_(r[2])] || {};
+    var kel = teks_(r[5]) || k.kel || 'Belum dikategorikan', arah = teks_(r[6]) || k.arah || 'Keluar';
+    var kunci = kunciW_(r[0]);
+    ev.push({w: waktuMs_(r[0]), tgl: t, dompet: (kunci && dompet[kunci]) || dompetBawaan_(kel), rp: arah === 'Masuk' ? rp : -rp,
+      jenis: arah === 'Masuk' ? 'kasMasuk' : 'kasKeluar', apa: teks_(r[2]) || 'Kas', ket: teks_(r[4]).replace(POLA_KAS_BON, '').trim()});
+  });
+  bacaKolom_(ss, 'Penjualan', ['Timestamp', 'Tanggal', 'Status bayar', 'Total (Rp)', 'Jumlah', 'Harga satuan (Rp)', 'Pembeli', 'Produk']).forEach(function (r) {
+    var t = tglKunci_(r[1]);
+    if (!t) return;
+    var total = teks_(r[3]) !== '' ? angka_(r[3]) : Math.round(angka_(r[4]) * angka_(r[5]));
+    if (!total) return;
+    var st = teks_(r[2]);
+    var x = {w: waktuMs_(r[0]), tgl: t, dompet: 'Usaha', rp: total, jenis: 'jual', apa: 'Penjualan',
+      ket: [teks_(r[6]), teks_(r[7])].filter(function (y) { return y; }).join(' · '),
+      kunci: kunciW_(r[0]) || ('j' + t + '|' + total + '|' + teks_(r[6]))};
+    if (!st || st === 'Lunas') ev.push(x); else piutang.push(x);
+  });
+  bacaKolom_(ss, 'Ambil Bahan', ['Timestamp', 'Tanggal', 'Uang dibawa (Rp)', 'Uang sisa (Rp)', 'Uang beli bahan (Rp)', 'Biaya lain di jalan (Rp)',
+    'Pengumpul']).forEach(function (r) {
+    var t = tglKunci_(r[1]);
+    if (!t) return;
+    var keluar = teks_(r[2]) !== '' ? angka_(r[2]) - angka_(r[3]) : angka_(r[4]) + angka_(r[5]);
+    if (!keluar) return;
+    ev.push({w: waktuMs_(r[0]), tgl: t, dompet: 'Usaha', rp: -keluar, jenis: 'bahan', apa: 'Ambil bahan', ket: teks_(r[6])});
+  });
+  bacaKolom_(ss, SH_ABSENSI, ['Timestamp', 'Tanggal', 'Upah (Rp)']).forEach(function (r) {
+    var t = tglKunci_(r[1]), rp = angka_(r[2]);
+    if (t && rp) upah.push({w: waktuMs_(r[0]), tgl: t, rp: rp});
+  });
+  bacaProduksi_(ss).forEach(function (p) { if (p.upah) upah.push({w: waktuMs_(p.waktu), tgl: p.tgl, rp: p.upah}); });
+  var bayar = bacaBayarUpah_(ss);
+  bayar.forEach(function (b) { ev.push({w: b.w, tgl: b.tgl, dompet: 'Usaha', rp: -b.jumlah, jenis: 'gajian', apa: 'Bayar upah', ket: b.ket}); });
+  var pindah = bacaPindah_(ss);
+  pindah.forEach(function (p) {
+    ev.push({w: p.w, tgl: p.tgl, dompet: p.dari, rp: -p.jumlah, jenis: 'pindahKeluar', apa: 'Pindah ke uang ' + p.ke.toLowerCase(), ket: p.ket});
+    ev.push({w: p.w, tgl: p.tgl, dompet: p.ke, rp: p.jumlah, jenis: 'pindahMasuk', apa: 'Pindah dari uang ' + p.dari.toLowerCase(), ket: p.ket});
+  });
+  return {ev: ev, upah: upah, piutang: piutang, bayar: bayar, pindah: pindah, hitung: bacaHitungUang_(ss)};
+}
+
+function ringkasHitung_(h) {
+  return {id: h.id, tgl: h.tgl, cara: h.cara, usaha: h.usaha, pribadi: h.pribadi, total: h.total, upah: h.upah, usahaCatatan: h.usahaCatatan,
+    pribadiCatatan: h.pribadiCatatan, selisih: h.selisih, ket: h.ket, oleh: h.oleh};
+}
+
+// opsi.sampai {tgl, w}: keadaan uang pada saat itu (untuk hitungan uang yang baru disimpan). opsi.tanpaId: hitungan yang dilewati.
+function hitungUang_(ss, opsi) {
+  opsi = opsi || {};
+  var d = kejadianUang_(ss);
+  var s = opsi.sampai || null;
+  var sebelum = function (x) { return !s || x.tgl < s.tgl || (x.tgl === s.tgl && x.w <= s.w); };
+  var dasar = d.hitung.filter(function (h) { return h.id !== opsi.tanpaId && sebelum(h); }).sort(urutBaru_)[0] || null;
+  var sesudah = function (x) { return !!dasar && sebelum(x) && (x.tgl > dasar.tgl || (x.tgl === dasar.tgl && x.w > dasar.w)); };
+  var saldo = {Usaha: dasar ? dasar.usaha : 0, Pribadi: dasar ? dasar.pribadi : 0};
+  var rinci = {Usaha: {}, Pribadi: {}}, catatan = [];
+  d.ev.forEach(function (e) {
+    var ikut = sesudah(e) || (!!dasar && e.jenis === 'jual' && sebelum(e) && dasar.belumLunas.indexOf(e.kunci) >= 0);
+    if (!ikut) return;
+    saldo[e.dompet] += e.rp;
+    var r = rinci[e.dompet][e.jenis] || (rinci[e.dompet][e.jenis] = {rp: 0, n: 0});
+    r.rp += Math.abs(e.rp); r.n++;
+    catatan.push({tgl: e.tgl, w: e.w, dompet: e.dompet, rp: e.rp, jenis: e.jenis, apa: e.apa, ket: e.ket});
+  });
+  var dikerjakan = jumlahkan_(d.upah.filter(sesudah), 'rp');
+  var dibayar = jumlahkan_(d.bayar.filter(sesudah), 'jumlah');
+  var utang = dasar ? Math.round(dasar.upah + dikerjakan - dibayar) : null;
+  var senin = seninDari_(hariIniIso_());
+  var urutKirim = function (xs) { return xs.slice().sort(urutBaru_); };
+  return {
+    ada: !!dasar,
+    dasar: dasar ? ringkasHitung_(dasar) : null,
+    usaha: dasar ? Math.round(saldo.Usaha) : null,
+    pribadi: dasar ? Math.round(saldo.Pribadi) : null,
+    total: dasar ? Math.round(saldo.Usaha + saldo.Pribadi) : null,
+    upahUtang: utang,
+    // Uang usaha yang bebas dipakai: dikurangi upah yang belum dibayar dan uang usaha yang terpakai untuk pribadi (uang pribadi minus).
+    bebas: dasar ? Math.round(saldo.Usaha + Math.min(0, saldo.Pribadi) - Math.max(0, utang)) : null,
+    rinci: rinci,
+    upah: {awal: dasar ? dasar.upah : 0, dikerjakan: Math.round(dikerjakan), dibayar: Math.round(dibayar)},
+    catatan: urutKirim(catatan).slice(0, 80).map(function (c) { delete c.w; return c; }),
+    piutang: {rp: Math.round(jumlahkan_(d.piutang, 'rp')), n: d.piutang.length},
+    upahMingguIni: Math.round(jumlahkan_(d.upah.filter(function (u) { return u.tgl >= senin; }), 'rp')),
+    seninIni: senin,
+    hitung: urutKirim(d.hitung).slice(0, 8).map(ringkasHitung_),
+    pindah: urutKirim(d.pindah).slice(0, 10).map(function (p) { return {id: p.id, tgl: p.tgl, dari: p.dari, ke: p.ke, jumlah: p.jumlah, ket: p.ket, oleh: p.oleh}; }),
+    bayarUpah: urutKirim(d.bayar).slice(0, 10).map(function (b) { return {id: b.id, tgl: b.tgl, jumlah: b.jumlah, ket: b.ket, oleh: b.oleh}; }),
+    kunciPiutang: d.piutang.map(function (x) { return x.kunci; })
+  };
+}
+
+function uangUntukAplikasi_(u) { delete u.kunciPiutang; return u; }
+function hasilUang_(ss) { hapusCacheRingkasan_(); return {ok: true, uang: uangUntukAplikasi_(hitungUang_(ss))}; }
+
+function uangCepat_(ss, akses, req) {
+  if (!akses.pemilik) return {ok: false, galat: GALAT_UANG_PEMILIK};
+  if (!req.segar) {
+    var simpanan = bacaCacheBesar_(REV_UANG);
+    if (simpanan && simpanan.ok) return simpanan;
+  }
+  var r = {ok: true, uang: uangUntukAplikasi_(hitungUang_(ss))};
+  simpanCacheBesar_(REV_UANG, r, CACHE_RINGKASAN_DETIK);
+  return r;
+}
+
+function angkaIsian_(v) { return typeof v === 'number' ? (isFinite(v) ? v : NaN) : (teks_(v) === '' ? NaN : angka_(v)); }
+
+// Hitung uang baru, ubah (id), atau hapus (id + hapus). Uang menurut catatan dihitung saat disimpan dan tidak berubah lagi.
+// Cara "Jadi satu": hanya total yang dihitung; uang pribadi dianggap sama dengan catatan, sisanya uang usaha.
+function uangHitung_(ss, akses, req) {
+  if (!akses.pemilik) return {ok: false, galat: GALAT_UANG_PEMILIK};
+  var id = teks_(req.id);
+  var lama = id ? bacaHitungUang_(ss).filter(function (h) { return h.id === id; })[0] : null;
+  if (id && !lama) return {ok: false, kode: 'BERUBAH', galat: 'Hitungan uang ini sudah berubah atau terhapus. Muat ulang.'};
+  if (req.hapus) {
+    ss.getSheetByName(SH_HITUNG_UANG).deleteRow(lama.baris);
+    catatLog_(ss, 'Hapus hitung uang', SH_HITUNG_UANG, lama.baris, JSON.stringify(ringkasHitung_(lama)), '', akses.nama);
+    return hasilUang_(ss);
+  }
+  var tgl = lama ? lama.tgl : teks_(req.tanggal);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(tgl)) return {ok: false, galat: 'Tanggal wajib diisi.'};
+  if (!lama && tgl > hariIniIso_()) return {ok: false, galat: 'Uang hanya bisa dihitung untuk hari ini atau tanggal yang sudah lewat.'};
+  var cara = CARA_HITUNG_UANG.indexOf(teks_(req.cara)) >= 0 ? teks_(req.cara) : 'Terpisah';
+  var upah = angkaIsian_(req.upah);
+  if (!(upah >= 0)) return {ok: false, galat: 'Tulis upah karyawan yang belum dibayar. Isi 0 kalau sudah dibayar semua.'};
+  var sekarang = new Date();
+  var c = lama ? null : hitungUang_(ss, {sampai: {tgl: tgl, w: sekarang.getTime()}});
+  var usahaC = lama ? lama.usahaCatatan : (c.ada ? c.usaha : null);
+  var pribadiC = lama ? lama.pribadiCatatan : (c.ada ? c.pribadi : null);
+  var usaha, pribadi, total = null;
+  if (cara === 'Jadi satu') {
+    total = angkaIsian_(req.total);
+    if (!(total >= 0)) return {ok: false, galat: 'Tulis jumlah semua uang yang ada.'};
+    pribadi = pribadiC === null ? 0 : pribadiC;
+    usaha = total - pribadi;
+  } else {
+    usaha = angkaIsian_(req.usaha);
+    pribadi = angkaIsian_(req.pribadi);
+    if (!(usaha >= 0)) return {ok: false, galat: 'Tulis jumlah uang usaha.'};
+    if (!(pribadi >= 0)) return {ok: false, galat: 'Tulis jumlah uang pribadi. Isi 0 kalau tidak ada.'};
+  }
+  var selisih = usahaC === null || pribadiC === null ? null : Math.round(usaha + pribadi - usahaC - pribadiC);
+  var sh = siapkanTabUang_(ss, SH_HITUNG_UANG, KEPALA_HITUNG_UANG);
+  var isi = {'ID': lama ? lama.id : idBaru_(), 'Timestamp': lama ? lama.waktu : sekarang, 'Tanggal': tglDariIso_(tgl), 'Cara': cara,
+    'Uang usaha (Rp)': Math.round(usaha), 'Uang pribadi (Rp)': Math.round(pribadi), 'Total dihitung (Rp)': total === null ? '' : Math.round(total),
+    'Upah belum dibayar (Rp)': Math.round(upah), 'Usaha menurut catatan (Rp)': usahaC === null ? '' : usahaC,
+    'Pribadi menurut catatan (Rp)': pribadiC === null ? '' : pribadiC, 'Selisih (Rp)': selisih === null ? '' : selisih,
+    'Penjualan belum lunas': lama ? lama.belumLunas.join(',') : c.kunciPiutang.join(','),
+    'Keterangan': teks_(req.keterangan).slice(0, 300), 'Diisi oleh': lama ? lama.oleh : akses.nama};
+  var r = tulisBarisUang_(sh, isi, lama ? lama.baris : 0);
+  var ringkas = {tgl: tgl, cara: cara, usaha: isi['Uang usaha (Rp)'], pribadi: isi['Uang pribadi (Rp)'], upah: isi['Upah belum dibayar (Rp)'], selisih: selisih};
+  catatLog_(ss, lama ? 'Ubah hitung uang' : 'Hitung uang', SH_HITUNG_UANG, r, lama ? JSON.stringify(ringkasHitung_(lama)) : '', JSON.stringify(ringkas), akses.nama);
+  var hasil = hasilUang_(ss);
+  hasil.selisih = selisih;
+  hasil.catatan = usahaC === null ? null : {usaha: usahaC, pribadi: pribadiC};
+  return hasil;
+}
+
+function uangBayarUpah_(ss, akses, req) {
+  if (!akses.pemilik) return {ok: false, galat: GALAT_UANG_PEMILIK};
+  var id = teks_(req.id);
+  var lama = id ? bacaBayarUpah_(ss).filter(function (b) { return b.id === id; })[0] : null;
+  if (id && !lama) return {ok: false, kode: 'BERUBAH', galat: 'Catatan bayar upah ini sudah berubah atau terhapus. Muat ulang.'};
+  if (req.hapus) {
+    ss.getSheetByName(SH_BAYAR_UPAH).deleteRow(lama.baris);
+    catatLog_(ss, 'Hapus bayar upah', SH_BAYAR_UPAH, lama.baris, JSON.stringify({tgl: lama.tgl, jumlah: lama.jumlah, ket: lama.ket}), '', akses.nama);
+    return hasilUang_(ss);
+  }
+  var tgl = teks_(req.tanggal);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(tgl)) return {ok: false, galat: 'Tanggal wajib diisi.'};
+  if (galatTanggal_(tgl)) return {ok: false, galat: galatTanggal_(tgl)};
+  var jumlah = angkaIsian_(req.jumlah);
+  if (!(jumlah > 0)) return {ok: false, galat: 'Tulis jumlah upah yang dibayar.'};
+  var sh = siapkanTabUang_(ss, SH_BAYAR_UPAH, KEPALA_BAYAR_UPAH);
+  var isi = {'ID': lama ? lama.id : idBaru_(), 'Timestamp': lama ? lama.waktu : new Date(), 'Tanggal': tglDariIso_(tgl), 'Jumlah (Rp)': Math.round(jumlah),
+    'Keterangan': teks_(req.keterangan).slice(0, 300), 'Diisi oleh': lama ? lama.oleh : akses.nama};
+  var r = tulisBarisUang_(sh, isi, lama ? lama.baris : 0);
+  catatLog_(ss, lama ? 'Ubah bayar upah' : 'Bayar upah', SH_BAYAR_UPAH, r, lama ? JSON.stringify({tgl: lama.tgl, jumlah: lama.jumlah, ket: lama.ket}) : '',
+    JSON.stringify({tgl: tgl, jumlah: isi['Jumlah (Rp)'], ket: isi['Keterangan']}), akses.nama);
+  return hasilUang_(ss);
 }
 
 var BATAS_PERINGATAN = [

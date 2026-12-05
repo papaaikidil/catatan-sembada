@@ -391,6 +391,25 @@ details.lipat[open] .baris-angka:first-child { font-weight: 700; }
 .kartu-stok .baris-angka b small.merah { color: var(--merah); }
 .kartu-stok .rincian-stok { margin-top: .5rem; font-size: .875rem; color: var(--teks-2); display: grid; gap: .125rem; }
 
+/* Uang usaha & uang pribadi (Beranda & layar Uang) */
+#kotak-uang { margin-bottom: var(--celah); }
+#kotak-uang:empty { display: none; }
+.kartu-uang .uang-atas { display: flex; justify-content: space-between; align-items: center; gap: .75rem; margin-bottom: .5rem; }
+.kartu-uang .uang-atas h2 { margin: 0; }
+.kartu-uang .uang-atas .tautan { padding-top: 0; }
+.kartu-uang .angka b { font-size: clamp(1rem, 4.6vw, 1.375rem); color: var(--aksen); white-space: nowrap; overflow-wrap: normal; }
+.kartu-uang .angka b.minus { color: var(--merah); }
+.kartu-uang .angka small { display: block; font-size: .75rem; color: var(--teks-2); margin-top: .125rem; }
+.kartu-uang .angka small.merah { color: var(--merah); }
+.kartu-uang .rincian-bebas { margin-top: .375rem; }
+.kartu-uang .rincian-bebas .baris-angka { padding: .3125rem 0; font-size: .875rem; }
+.kartu-uang .rincian-bebas .baris-angka.total { font-size: .9375rem; }
+.kartu-uang .sub { margin: .5rem 0 0; }
+.kartu-uang .pratinjau { margin: .625rem 0 0; }
+.kartu-uang .tombol-uang { margin-top: .75rem; flex-wrap: wrap; }
+.kartu-uang .tombol-uang > * { flex: 1 1 6.5rem; }
+.kartu-uang .daftar-baris .baris-angka b small { display: block; font-weight: 500; font-size: .75rem; color: var(--teks-2); text-align: right; }
+
 /* Kotak angka minggu yang bisa diketuk + lembar rinciannya */
 .angka.ketuk { position: relative; cursor: pointer; -webkit-tap-highlight-color: transparent; transition: background-color .12s; }
 .angka.ketuk > span { padding-right: .875rem; }
@@ -538,10 +557,11 @@ details.lipat.rinci-lipat[open] > .lipat-isi .baris-angka { font-size: .875rem; 
   /* Beranda pemilik: ringkasan minggu di kiri, status kirim, stok & tombol catatan di kanan */
   .tata-beranda.ada-ringkas {
     display: grid; grid-template-columns: minmax(0, 1fr) minmax(20rem, 25rem);
-    grid-template-areas: "ringkas status" "ringkas stok" "ringkas catat" "ringkas .";
-    grid-template-rows: auto auto auto 1fr; column-gap: 1.25rem; row-gap: var(--celah); align-items: start;
+    grid-template-areas: "ringkas status" "ringkas uang" "ringkas stok" "ringkas catat" "ringkas .";
+    grid-template-rows: auto auto auto auto 1fr; column-gap: 1.25rem; row-gap: var(--celah); align-items: start;
   }
   .tata-beranda.ada-ringkas > #kotak-status { grid-area: status; }
+  .tata-beranda.ada-ringkas > #kotak-uang { grid-area: uang; margin-bottom: 0; }
   .tata-beranda.ada-ringkas > #kotak-status .status { margin-bottom: 0; }
   .tata-beranda.ada-ringkas > #kotak-ringkas { display: contents; }
   .tata-beranda.ada-ringkas #kotak-ringkas > .kartu-stok { grid-area: stok; }

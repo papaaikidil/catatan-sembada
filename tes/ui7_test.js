@@ -214,22 +214,29 @@ function pngPolos(w, h) {
   assert.strictEqual(objek('Penjualan')[0]['Jumlah'], 10);
   await page.goto(ASAL + '#/isi/kas');
   await page.waitForSelector('#formulir');
-  await page.selectOption('[name=b1]', 'Bensin & servis pikap');
-  await isi(page, '[name=b2]', '150000');
-  await isi(page, '[name=b3]', 'bensin grandmax');
+  // Pemilik: jenis catatan (uang keluar/masuk atau pindah uang) dan pilihan uang usaha/pribadi yang ikut kategori.
+  assert.ok(await page.$eval('input[name=b0][value="Uang keluar/masuk"]', e => e.checked));
+  assert.ok(await page.isHidden('#b2'), 'arah pindah uang tersembunyi saat mencatat uang keluar/masuk');
+  await page.selectOption('[name=b3]', 'Keluarga & pribadi');
+  assert.ok(await page.$eval('input[name=b5][value="Uang pribadi"]', e => e.checked), 'keluarga & pribadi = uang pribadi');
+  await page.selectOption('[name=b3]', 'Bensin & servis pikap');
+  assert.ok(await page.$eval('input[name=b5][value="Uang usaha"]', e => e.checked), 'kategori usaha = uang usaha');
+  await isi(page, '[name=b4]', '150000');
+  await isi(page, '[name=b6]', 'bensin grandmax');
   await simpanDanKonfirmasi(page);
   assert.strictEqual(objek('Kas')[0]['Kategori'], 'Bensin & servis pikap');
+  assert.deepStrictEqual(objek('Dompet Kas').map(d => d['Dompet']), ['Usaha']);
   // Tanggal masa depan: besok boleh (dengan peringatan di layar periksa), lebih dari 30 hari ditolak.
   await page.goto(ASAL + '#/isi/kas');
   await page.waitForSelector('#formulir');
-  await page.fill('[name=b0]', isoHari(31));
-  await page.selectOption('[name=b1]', 'Bensin & servis pikap');
-  await isi(page, '[name=b2]', '1000');
-  await isi(page, '[name=b3]', 'uji tanggal');
+  await page.fill('[name=b1]', isoHari(31));
+  await page.selectOption('[name=b3]', 'Bensin & servis pikap');
+  await isi(page, '[name=b4]', '1000');
+  await isi(page, '[name=b6]', 'uji tanggal');
   await page.click('#tombol-simpan');
   await page.waitForSelector('.bidang.salah .pesan-salah:not([hidden])');
   assert.ok(/paling jauh 30 hari/.test(await page.textContent('.bidang.salah .pesan-salah')));
-  await page.fill('[name=b0]', isoHari(1));
+  await page.fill('[name=b1]', isoHari(1));
   await page.click('#tombol-simpan');
   await page.waitForSelector('.tirai [data-aksi="kirim"]');
   assert.ok(/adalah besok/.test(await page.textContent('.tirai .pratinjau.awas')), 'peringatan tanggal besok');

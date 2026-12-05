@@ -40,6 +40,20 @@ Catatan lama tidak diubah.
   dan Peta; di samping No HP (dan di kartu daftar) ada tombol WhatsApp yang menawarkan pilihan WhatsApp pribadi atau
   WA Bisnis lalu langsung membuka percakapan (Android: lewat nama paket; iPhone: api.whatsapp.com / whatsapp://). Cari lewat nama, alamat, No HP, atau email. Pembeli baru otomatis masuk daftar pilihan "Pembeli" di formulir
   Penjualan. Nama yang sudah dipakai di Penjualan tidak bisa diganti dari sini supaya totalnya tetap cocok.
+- **Uang usaha & uang pribadi** (3.18, hanya pemilik): kartu "Uang usaha & pribadi" di Beranda dan layar Uang (Rincian ›).
+  - Formulir **Kas** punya *Jenis catatan*: "Uang keluar/masuk" (seperti biasa, ditambah pilihan **Pakai uang**: uang usaha /
+    uang pribadi; Keluarga & pribadi otomatis uang pribadi, kategori lain uang usaha, bisa diganti) atau **Pindah uang**
+    (uang usaha → uang pribadi, misalnya gaji mingguan pemilik, atau sebaliknya). Pencatat lain dan Apps Script lama tetap
+    melihat formulir Kas yang lama.
+  - **Hitung uang**: hitung uang yang benar-benar ada (tunai + saldo rekening; tabungan & e-wallet tidak ikut), terpisah atau
+    "masih jadi satu" (uang pribadi dianggap sesuai catatan). Hitungan terakhir jadi patokan; saldo = patokan + semua catatan
+    sesudahnya: Kas (sesuai pilihan uang), uang dibawa − uang sisa di Ambil Bahan, penjualan yang sudah dibayar (penjualan yang
+    belum dibayar saat dihitung ikut masuk begitu ditandai lunas), bayar upah, dan pindah uang. Selisih dengan catatan tersimpan.
+  - **Bayar upah**: upah karyawan mengurangi uang usaha saat dibayar. Upah yang sudah dikerjakan tapi belum dibayar mengurangi
+    "uang usaha bebas dipakai", begitu juga uang pribadi yang minus (terpakai dari uang usaha).
+  - Riwayat Kas menampilkan uang yang dipakai dan catatan pindah uang (bisa diubah/dihapus). Laba dan Rekap tidak berubah.
+  - Data di tab baru (dibuat otomatis): **Pindah Uang**, **Hitung Uang**, **Bayar Upah**, dan tab tersembunyi **Dompet Kas**
+    (pilihan uang per catatan Kas, dikunci dengan Timestamp baris Kas). Tab Kas dan isinya tidak diubah sama sekali.
 - **Laba bersih** (3.17): kotak baru di Ringkasan (minggu & bulan) dan di Beranda, sesudah Laba usaha. Laba bersih = laba usaha
   − semua pengeluaran lain di periode itu yang bukan biaya produksi (pengembangan usaha, cicilan kendaraan, keluarga & pribadi,
   proyek lain, upah kerja harian & lain, Kas yang kategorinya belum ada di daftar) + pemasukan lain. Bon dan pinjaman
@@ -97,7 +111,7 @@ Catatan lama tidak diubah.
 | `apps-script/api.gs` | API versi 7. Ditempel di file "api" pada project Apps Script "Sembada Sheet". |
 | `apps-script/Kode.gs`, `urut_otomatis.gs`, `ubah_kondisi_bahan.gs` | Cadangan file Apps Script lain di project yang sama (form, pengurutan otomatis). |
 | `android/` | Pembungkus APK Android. Isinya hanya membuka aplikasi web, jadi perbaikan aplikasi tidak perlu pasang ulang APK. |
-| `tes/` | Uji otomatis: `node tes/api7_test.js` (logika API) dan `node tes/ui7_test.js` (alur aplikasi di browser), `node tes/lebar_test.js` (tata letak tablet, landscape, dan HP), `node tes/sw_test.js` (buka cepat & versi baru), `node tes/slip_test.js` (slip upah & cetak), dan `node tes/bon_test.js` (catatan bon). |
+| `tes/` | Uji otomatis: `node tes/api7_test.js` (logika API) dan `node tes/ui7_test.js` (alur aplikasi di browser), `node tes/lebar_test.js` (tata letak tablet, landscape, dan HP), `node tes/sw_test.js` (buka cepat & versi baru), `node tes/slip_test.js` (slip upah & cetak), `node tes/bon_test.js` (catatan bon), dan `node tes/uang_test.js` (uang usaha & pribadi). |
 
 ## Memperbarui
 

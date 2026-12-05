@@ -916,6 +916,202 @@ cek('Data supplier: tab dibuat saat pertama disimpan, No HP teks, kembar ditolak
 }
 cek('Laba bersih: laba usaha − pengembangan − cicilan − keluarga − proyek lain − upah harian − Kas belum dikategorikan + pemasukan lain; bon/pinjaman tidak dihitung');
 
+// ------------------------------------------------------------------ 10f. Uang usaha & uang pribadi (dompet, pindah uang, hitung uang, bayar upah)
+{
+  const sh = buatData();
+  const u = muat(sh);
+  u.ctx.urutkanTab_ = s => {
+    const info = u.ctx.kolomForm_(s);
+    const akhir = s.getLastRow();
+    if (akhir >= 3) s.getRange(2, 2, akhir - 1, info.kepala.length).sort([{ column: 3, ascending: false }, { column: 2, ascending: false }]);
+  };
+  const P = req => u.panggil(req);
+  const ob = n => { const s = sh[n]; const k = s.data[0]; return s.data.slice(1).filter(r => r.some(v => v !== '' && v !== undefined)).map(r => Object.fromEntries(k.map((h, j) => [h, r[j] === undefined ? '' : r[j]]))); };
+  const tok = P({ aksi: 'masuk', pengguna: 'wildan', sandi: '250610' }).token;
+  assert.ok(P({ aksi: 'penggunaSimpan', token: tok, baru: true, pengguna: 'tata', nama: 'Tata', peran: 'Pencatat', boleh: ['Kas'], mengatur: true, aktif: true,
+    sandiBaru: '1234', wajibGanti: false }).ok);
+  const tokTata = P({ aksi: 'masuk', pengguna: 'tata', sandi: '1234' }).token;
+  assert.strictEqual(P({ aksi: 'config', token: tok }).fitur.dompet, true, 'aplikasi tahu API mendukung dompet');
+  const kepalaKas = sh['Kas'].data[0].slice();
+  const kasAwal = J(sh['Kas'].data.slice(1));
+  const uang = () => { const x = P({ aksi: 'uang', token: tok, segar: true }); assert.ok(x.ok, JSON.stringify(x)); return x.uang; };
+  const tunggu = () => { const t = Date.now(); while (Date.now() === t) { /* Timestamp berbeda */ } };
+  let simpanKe = 0;
+  const kas = (nilai, jenis, token) => { tunggu(); const x = P({ aksi: 'simpan', token: token || tok, tab: 'Kas', id: 'uang' + (++simpanKe), nilai, jenis }); return x; };
+
+  // Hanya pemilik.
+  assert.strictEqual(P({ aksi: 'uang', token: tokTata }).ok, false);
+  assert.strictEqual(P({ aksi: 'uangHitung', token: tokTata, tanggal: hariIni, cara: 'Terpisah', usaha: 1, pribadi: 0, upah: 0 }).ok, false);
+  assert.strictEqual(kas({ 'Tanggal': hariIni, 'Dari': 'Usaha', 'Jumlah (Rp)': 1000 }, 'pindah', tokTata).ok, false, 'pencatat tidak bisa pindah uang');
+  // Belum pernah dihitung: belum ada saldo, tapi upah minggu ini sudah terhitung untuk isian awal.
+  let x = uang();
+  assert.strictEqual(x.ada, false); assert.strictEqual(x.usaha, null);
+  assert.ok(x.upahMingguIni >= 0 && x.seninIni <= hariIni);
+
+  // Catatan Kas dengan pilihan dompet: tab Kas tetap sama, dompet di tab tersembunyi.
+  assert.ok(kas({ 'Tanggal': hariIni, 'Kategori': 'Bensin & servis pikap', 'Jumlah (Rp)': 70000, 'Keterangan': 'bensin pakai uang pribadi', 'Dompet': 'Pribadi' }).ok);
+  assert.deepStrictEqual(sh['Kas'].data[0], kepalaKas, 'judul tab Kas tidak berubah (tidak ada kolom baru)');
+  assert.ok(sh['Dompet Kas'] && sh['Dompet Kas'].tersembunyi, 'tab Dompet Kas dibuat & disembunyikan');
+  const barisBensin = ob('Kas').find(k => k['Keterangan'] === 'bensin pakai uang pribadi');
+  assert.deepStrictEqual(ob('Dompet Kas').map(d => [d['Kunci kas'], d['Dompet']]), [['w' + barisBensin['Timestamp'].getTime(), 'Pribadi']]);
+  assert.strictEqual(kas({ 'Tanggal': hariIni, 'Kategori': 'Bensin & servis pikap', 'Jumlah (Rp)': 1, 'Keterangan': 'x', 'Dompet': 'Tabungan' }).ok, false);
+  // Pencatat (bukan pemilik): pilihan dompet diabaikan, catatan tetap masuk.
+  assert.ok(kas({ 'Tanggal': kemarin, 'Kategori': 'Keluarga & pribadi', 'Jumlah (Rp)': 15000, 'Keterangan': 'dicatat tata', 'Dompet': 'Usaha' }, undefined, tokTata).ok);
+  assert.strictEqual(ob('Dompet Kas').length, 1);
+
+  // Hitung uang pertama (patokan): terpisah.
+  tunggu();
+  let h = P({ aksi: 'uangHitung', token: tok, tanggal: hariIni, cara: 'Terpisah', usaha: 5000000, pribadi: 1000000, upah: 300000, keterangan: 'awal' });
+  assert.ok(h.ok, JSON.stringify(h));
+  assert.strictEqual(h.selisih, null, 'hitungan pertama belum punya pembanding');
+  x = h.uang;
+  assert.deepStrictEqual([x.ada, x.usaha, x.pribadi, x.total, x.upahUtang, x.bebas], [true, 5000000, 1000000, 6000000, 300000, 4700000]);
+  const hu = ob('Hitung Uang');
+  assert.strictEqual(hu.length, 1);
+  assert.ok(String(hu[0]['Penjualan belum lunas']).length > 1, 'penjualan yang belum dibayar saat dihitung diingat');
+  assert.strictEqual(hu[0]['Usaha menurut catatan (Rp)'], '');
+
+  // Sesudah dihitung: Kas (dompet bawaan & pilihan), pindah uang, ambil bahan, penjualan, upah, bayar upah.
+  assert.ok(kas({ 'Tanggal': hariIni, 'Kategori': 'Keluarga & pribadi', 'Jumlah (Rp)': 200000, 'Keterangan': 'jajan (bawaan: pribadi)' }).ok);
+  assert.ok(kas({ 'Tanggal': hariIni, 'Kategori': 'Bensin & servis pikap', 'Jumlah (Rp)': 50000, 'Keterangan': 'bensin usaha', 'Dompet': 'Usaha' }).ok);
+  assert.ok(kas({ 'Tanggal': hariIni, 'Kategori': 'Bensin & servis pikap', 'Jumlah (Rp)': 30000, 'Keterangan': 'bensin pribadi', 'Dompet': 'Pribadi' }).ok);
+  assert.ok(kas({ 'Tanggal': hariIni, 'Kategori': 'Pinjaman masuk', 'Jumlah (Rp)': 100000, 'Keterangan': 'pinjam' }).ok, 'uang masuk');
+  x = uang();
+  assert.deepStrictEqual([x.usaha, x.pribadi], [5000000 - 50000 + 100000, 1000000 - 200000 - 30000]);
+  // Pindah uang (gaji) lewat formulir Kas.
+  let pn = kas({ 'Tanggal': hariIni, 'Dari': 'Usaha', 'Jumlah (Rp)': 2000000, 'Keterangan': 'Gaji minggu ini' }, 'pindah');
+  assert.ok(pn.ok, JSON.stringify(pn));
+  assert.deepStrictEqual(ob('Pindah Uang').map(p => [p['Dari'], p['Ke'], p['Jumlah (Rp)'], p['Keterangan']]), [['Usaha', 'Pribadi', 2000000, 'Gaji minggu ini']]);
+  assert.strictEqual(sh['Kas'].data.length, kasAwal.length + 7, 'pindah uang tidak masuk tab Kas');
+  assert.strictEqual(kas({ 'Tanggal': hariIni, 'Dari': 'Dompet', 'Jumlah (Rp)': 1 }, 'pindah').ok, false);
+  assert.strictEqual(kas({ 'Tanggal': hariIni, 'Dari': 'Pribadi', 'Jumlah (Rp)': 0 }, 'pindah').ok, false);
+  // Ambil bahan: uang dibawa − uang sisa keluar dari uang usaha.
+  tunggu();
+  assert.ok(P({ aksi: 'simpan', token: tok, tab: 'Ambil Bahan', id: 'ab1', nilai: { 'Tanggal': hariIni, 'Pengumpul': 'Rofik', 'Daerah': 'Tanen',
+    'Kondisi bahan': 'Segar semua', 'Berat bahan (kg)': 1000, 'Uang dibawa (Rp)': 600000, 'Uang sisa (Rp)': 50000, 'Biaya lain di jalan (Rp)': 20000 } }).ok);
+  // Penjualan lunas (Total dihitung dari jumlah × harga), dan penjualan lama yang baru dibayar.
+  tunggu();
+  assert.ok(P({ aksi: 'simpan', token: tok, tab: 'Penjualan', id: 'pj1', nilai: { 'Tanggal': hariIni, 'Pembeli': 'Bapak', 'Produk': 'Minyak jeruk purut (campur)',
+    'Jumlah': 2, 'Harga satuan (Rp)': 600000, 'Status bayar': 'Lunas' } }).ok);
+  tunggu();
+  assert.ok(P({ aksi: 'simpan', token: tok, tab: 'Penjualan', id: 'pj2', nilai: { 'Tanggal': hariIni, 'Pembeli': 'Bapak', 'Produk': 'Minyak jeruk purut (campur)',
+    'Jumlah': 1, 'Harga satuan (Rp)': 600000, 'Status bayar': 'Belum dibayar' } }).ok);
+  x = uang();
+  const usahaSebelumLunas = 5050000 - 2000000 - 550000 + 1200000;
+  assert.deepStrictEqual([x.usaha, x.pribadi], [usahaSebelumLunas, 770000 + 2000000]);
+  assert.strictEqual(x.piutang.rp, 9564000 + 600000);
+  const tr = P({ aksi: 'terbaru', token: tok, tab: 'Penjualan', n: 50 });
+  const lusiani = tr.data.find(d => d.nilai['Pembeli'] === 'Lusiani');
+  const nl = Object.assign({}, lusiani.nilai); nl['Status bayar'] = 'Lunas';
+  ['Hari', 'Timestamp', 'Satuan', 'Total (Rp)', 'Minyak terjual (kg)'].forEach(k => delete nl[k]);
+  assert.ok(P({ aksi: 'ubah', token: tok, tab: 'Penjualan', id: lusiani.id, nilai: nl }).ok);
+  x = uang();
+  assert.strictEqual(x.usaha, usahaSebelumLunas + 9564000, 'penjualan lama yang dibayar sesudah dihitung menambah uang usaha');
+  assert.strictEqual(x.rinci.Usaha.jual.n, 2);
+  assert.strictEqual(x.piutang.rp, 600000);
+  // Upah: dikerjakan menambah upah belum dibayar; dibayar mengurangi uang usaha.
+  const ab = sh['Absensi Harian'];
+  const barisUpah = ab.data[0].map(() => '');
+  barisUpah[1] = new Date(Date.now() + 5000); barisUpah[2] = tgl(hariIni); barisUpah[3] = 'Rofik'; barisUpah[5] = '1 trip'; barisUpah[8] = 180000;
+  ab.data.splice(1, 0, barisUpah);
+  x = uang();
+  assert.strictEqual(x.upahUtang, 300000 + 180000);
+  let bu = P({ aksi: 'uangBayarUpah', token: tok, tanggal: hariIni, jumlah: 400000, keterangan: 'gajian Sabtu' });
+  assert.ok(bu.ok, JSON.stringify(bu));
+  x = bu.uang;
+  const usahaKini = usahaSebelumLunas + 9564000 - 400000;
+  assert.deepStrictEqual([x.usaha, x.upahUtang, x.bebas], [usahaKini, 80000, usahaKini - 80000]);
+  assert.strictEqual(x.rinci.Usaha.gajian.rp, 400000);
+  assert.strictEqual(x.rinci.Usaha.bahan.rp, 550000);
+  assert.strictEqual(x.rinci.Pribadi.pindahMasuk.rp, 2000000);
+  assert.ok(x.catatan.some(c => c.jenis === 'pindahKeluar' && c.dompet === 'Usaha' && c.rp === -2000000));
+  assert.strictEqual(P({ aksi: 'uangBayarUpah', token: tok, tanggal: hariIni, jumlah: 0 }).ok, false);
+
+  // Riwayat Kas: dompet setiap catatan, pindah uang ikut tampil; pencatat tidak melihatnya.
+  let rw = P({ aksi: 'terbaru', token: tok, tab: 'Kas', n: 50 });
+  assert.ok(rw.kepala.includes('Dompet'));
+  const pindahR = rw.data.find(d => /^p:/.test(d.id));
+  assert.ok(pindahR && pindahR.nilai['Jenis'] === 'Pindah uang' && pindahR.nilai['Dompet'] === 'Usaha → Pribadi');
+  assert.strictEqual(rw.data.find(d => d.nilai['Keterangan'] === 'jajan (bawaan: pribadi)').nilai['Dompet'], 'Pribadi');
+  assert.strictEqual(rw.data.find(d => d.nilai['Keterangan'] === 'bensin usaha').nilai['Dompet'], 'Usaha');
+  assert.strictEqual(rw.data.find(d => d.nilai['Keterangan'] === 'dicatat tata').nilai['Dompet'], 'Pribadi', 'pilihan pencatat diabaikan: bawaan kelompok');
+  assert.strictEqual(rw.total, sh['Kas'].data.length - 1 + 1);
+  const urutTgl = rw.data.map(d => d.nilai['Tanggal']);
+  assert.deepStrictEqual(urutTgl, urutTgl.slice().sort().reverse(), 'riwayat tetap urut tanggal');
+  assert.ok(rw.data.findIndex(d => d.nilai['Keterangan'] === 'pinjam') > rw.data.indexOf(pindahR), 'pindah uang (dicatat belakangan) di atas catatan sebelumnya');
+  const rwTata = P({ aksi: 'terbaru', token: tokTata, tab: 'Kas', n: 50 });
+  assert.ok(!rwTata.data.some(d => /^p:/.test(d.id)) && !rwTata.kepala.includes('Dompet') && rwTata.data.every(d => d.nilai['Dompet'] === undefined));
+
+  // Ubah dompet catatan Kas (tanggal ikut diubah: baris pindah posisi, dompet tetap menempel).
+  const bensinP = rw.data.find(d => d.nilai['Keterangan'] === 'bensin pribadi');
+  assert.ok(P({ aksi: 'ubah', token: tok, tab: 'Kas', id: bensinP.id, nilai: { 'Tanggal': hariIni, 'Kategori': 'Bensin & servis pikap', 'Jumlah (Rp)': 30000,
+    'Keterangan': 'bensin pribadi', 'Dompet': 'Usaha' } }).ok);
+  x = uang();
+  assert.deepStrictEqual([x.usaha, x.pribadi], [usahaKini - 30000, 2770000 + 30000]);
+  rw = P({ aksi: 'terbaru', token: tok, tab: 'Kas', n: 50 });
+  const jajan = rw.data.find(d => d.nilai['Keterangan'] === 'jajan (bawaan: pribadi)');
+  assert.ok(P({ aksi: 'ubah', token: tok, tab: 'Kas', id: jajan.id, nilai: { 'Tanggal': kemarin, 'Kategori': 'Keluarga & pribadi', 'Jumlah (Rp)': 200000,
+    'Keterangan': 'jajan (bawaan: pribadi)', 'Dompet': 'Usaha' } }).ok);
+  rw = P({ aksi: 'terbaru', token: tok, tab: 'Kas', n: 50 });
+  assert.strictEqual(rw.data.find(d => d.nilai['Keterangan'] === 'jajan (bawaan: pribadi)').nilai['Dompet'], 'Usaha', 'dompet ikut walau baris pindah tempat');
+  assert.strictEqual(rw.data.find(d => d.nilai['Keterangan'] === 'bensin pakai uang pribadi').nilai['Dompet'], 'Pribadi');
+  x = uang();
+  assert.deepStrictEqual([x.usaha, x.pribadi], [usahaKini - 30000, 3000000], 'dipindah ke kemarin (sebelum dihitung): tidak dihitung lagi');
+  // Ubah & hapus pindah uang lewat Riwayat Kas.
+  assert.ok(P({ aksi: 'ubah', token: tok, tab: 'Kas', id: pindahR.id, nilai: { 'Tanggal': hariIni, 'Dari': 'Usaha', 'Jumlah (Rp)': 1500000, 'Keterangan': 'Gaji' } }).ok);
+  x = uang();
+  assert.deepStrictEqual([x.usaha, x.pribadi], [usahaKini - 30000 + 500000, 2500000]);
+  assert.strictEqual(P({ aksi: 'ubah', token: tokTata, tab: 'Kas', id: pindahR.id, nilai: { 'Tanggal': hariIni, 'Dari': 'Usaha', 'Jumlah (Rp)': 1 } }).ok, false);
+  assert.ok(P({ aksi: 'hapus', token: tok, tab: 'Kas', id: pindahR.id }).ok);
+  assert.strictEqual(ob('Pindah Uang').length, 0);
+  assert.strictEqual(P({ aksi: 'hapus', token: tok, tab: 'Kas', id: pindahR.id }).kode, 'BERUBAH');
+  // Hapus catatan Kas: dompetnya ikut dihapus.
+  const nDompet = ob('Dompet Kas').length;
+  rw = P({ aksi: 'terbaru', token: tok, tab: 'Kas', n: 50 });
+  assert.ok(P({ aksi: 'hapus', token: tok, tab: 'Kas', id: rw.data.find(d => d.nilai['Keterangan'] === 'bensin usaha').id }).ok);
+  assert.strictEqual(ob('Dompet Kas').length, nDompet - 1);
+  x = uang();
+  const usahaAkhir = usahaKini - 30000 + 2000000 + 50000, pribadiAkhir = 1000000;
+  assert.deepStrictEqual([x.usaha, x.pribadi], [usahaAkhir, pribadiAkhir]);
+
+  // Hitung uang lagi, jadi satu: uang pribadi dianggap sesuai catatan, selisih dibanding catatan.
+  tunggu();
+  h = P({ aksi: 'uangHitung', token: tok, tanggal: hariIni, cara: 'Jadi satu', total: usahaAkhir + pribadiAkhir - 25000, upah: 80000 });
+  assert.ok(h.ok, JSON.stringify(h));
+  assert.strictEqual(h.selisih, -25000);
+  assert.deepStrictEqual([h.uang.usaha, h.uang.pribadi, h.uang.dasar.cara], [usahaAkhir - 25000, pribadiAkhir, 'Jadi satu']);
+  assert.deepStrictEqual(h.catatan, { usaha: usahaAkhir, pribadi: pribadiAkhir });
+  const hitung2 = ob('Hitung Uang').find(r => r['Cara'] === 'Jadi satu');
+  assert.deepStrictEqual([hitung2['Total dihitung (Rp)'], hitung2['Usaha menurut catatan (Rp)'], hitung2['Selisih (Rp)']], [usahaAkhir + pribadiAkhir - 25000, usahaAkhir, -25000]);
+  // Ubah hitungan: angka catatan saat itu tetap, selisih dihitung ulang. Hapus: patokan kembali ke hitungan sebelumnya.
+  h = P({ aksi: 'uangHitung', token: tok, id: h.uang.dasar.id, cara: 'Jadi satu', total: usahaAkhir + pribadiAkhir, upah: 80000, keterangan: 'cocok' });
+  assert.ok(h.ok, JSON.stringify(h));
+  assert.strictEqual(h.selisih, 0);
+  assert.strictEqual(h.uang.usaha, usahaAkhir);
+  h = P({ aksi: 'uangHitung', token: tok, id: h.uang.dasar.id, hapus: true });
+  assert.ok(h.ok);
+  assert.deepStrictEqual([h.uang.usaha, h.uang.pribadi, h.uang.dasar.ket], [usahaAkhir, pribadiAkhir, 'awal']);
+  assert.strictEqual(P({ aksi: 'uangHitung', token: tok, tanggal: besok, cara: 'Terpisah', usaha: 1, pribadi: 1, upah: 0 }).ok, false, 'tidak bisa menghitung untuk besok');
+  assert.strictEqual(P({ aksi: 'uangHitung', token: tok, tanggal: hariIni, cara: 'Terpisah', usaha: '', pribadi: 1, upah: 0 }).ok, false);
+  // Bayar upah: ubah & hapus.
+  const idBayar = h.uang.bayarUpah[0].id;
+  assert.ok(P({ aksi: 'uangBayarUpah', token: tok, id: idBayar, tanggal: hariIni, jumlah: 480000 }).ok);
+  assert.strictEqual(uang().upahUtang, 0);
+  assert.ok(P({ aksi: 'uangBayarUpah', token: tok, id: idBayar, hapus: true }).ok);
+  assert.strictEqual(uang().upahUtang, 480000);
+
+  // Data lama tidak berubah: baris Kas yang sudah ada sebelum uji tetap sama persis.
+  const kasAkhir = J(sh['Kas'].data.slice(1));
+  kasAwal.forEach(b => assert.ok(kasAkhir.some(a => JSON.stringify(a) === JSON.stringify(b)), 'baris Kas lama tetap ada: ' + JSON.stringify(b)));
+  assert.deepStrictEqual(sh['Kas'].data[0], kepalaKas);
+  // Cache: hasil disimpan, dan langsung dibuang setelah ada perubahan.
+  P({ aksi: 'uang', token: tok });
+  assert.ok(P({ aksi: 'uang', token: tok }).ok);
+  assert.ok(kas({ 'Tanggal': hariIni, 'Kategori': 'Keluarga & pribadi', 'Jumlah (Rp)': 10000, 'Keterangan': 'cache' }).ok);
+  assert.strictEqual(P({ aksi: 'uang', token: tok }).uang.pribadi, pribadiAkhir - 10000, 'uang dihitung ulang setelah catatan baru');
+}
+cek('Uang usaha & pribadi: dompet Kas di tab terpisah, pindah uang lewat Kas, hitung uang (terpisah/jadi satu), bayar upah, penjualan lunas belakangan, hanya pemilik');
+
 // ------------------------------------------------------------------ 11. Semua file Apps Script dimuat bersama
 const m3 = muat(buatData(), { semuaBerkas: true });
 assert.ok(m3.panggil({ aksi: 'masuk', pengguna: 'wildan', sandi: '250610' }).ok);
