@@ -120,6 +120,14 @@ Catatan lama tidak diubah.
     terdampak yang dibuang (mis. data pembeli/supplier tidak membuang ringkasan; hitung uang & bayar upah hanya membuang
     cache uang; atur stok hanya ringkasan).
   - Apps Script lama: aplikasi kembali ke cara lama (satu per satu) secara otomatis.
+- **Simpanan di HP** (3.21, "jalan tengah"): riwayat semua catatan, catatan bon, data pembeli & supplier, ringkasan, dan uang
+  disimpan di HP dan diperbarui diam-diam: sesudah masuk, saat aplikasi dibuka atau kembali dibuka (paling sering 5 menit
+  sekali), saat sinyal kembali, dan riwayat tab yang berubah sesudah antrian terkirim. Semuanya lewat satu-dua panggilan
+  `banyak` (paling banyak 8 permintaan sekali panggil). Layar mana pun langsung tampil dari HP, lalu menyusul data terbaru.
+  Catatan baru yang belum terkirim tampil paling atas di Riwayat (bertanda "Belum terkirim"; harga per kg, total, dan minyak
+  per sulingan diperkirakan di HP; ketuk untuk membuka daftar Belum terkirim). Perubahan di HP yang belum terkirim tidak
+  ditimpa. Kalau penyimpanan HP penuh, salinan riwayat dibuang dulu supaya antrian tetap tersimpan. Saat keluar, semua
+  salinan dihapus. Google Sheet, Dashboard, dan Rekap tetap seperti biasa.
 - **Tablet dan layar landscape**: menu pindah ke samping kiri, beranda dan ringkasan dibagi dua kolom
   (ringkasan minggu di kiri; stok, peringatan, dan tombol catatan di kanan), riwayat dan menu Kelola berjajar,
   formulir dua kolom di dalam panel, dan rincian tampil sebagai kotak di tengah. Di HP tegak tampilannya tetap sama.
@@ -132,7 +140,7 @@ Catatan lama tidak diubah.
 | `apps-script/api.gs` | API versi 7. Ditempel di file "api" pada project Apps Script "Sembada Sheet". |
 | `apps-script/Kode.gs`, `urut_otomatis.gs`, `ubah_kondisi_bahan.gs` | Cadangan file Apps Script lain di project yang sama (form, pengurutan otomatis). |
 | `android/` | Pembungkus APK Android. Isinya hanya membuka aplikasi web, jadi perbaikan aplikasi tidak perlu pasang ulang APK. |
-| `tes/` | Uji otomatis: `node tes/api7_test.js` (logika API) dan `node tes/ui7_test.js` (alur aplikasi di browser), `node tes/lebar_test.js` (tata letak tablet, landscape, dan HP), `node tes/sw_test.js` (buka cepat & versi baru), `node tes/slip_test.js` (slip upah & cetak), `node tes/bon_test.js` (catatan bon), `node tes/uang_test.js` (uang usaha & pribadi), `node tes/pembeli_test.js`, `node tes/suplier_test.js`, `node tes/kontak_test.js`, dan `node tes/cepat_test.js` (simpan tanpa menunggu, satu panggilan, kiriman ulang tidak dobel). Uji slip & bon memakai minggu berjalan: kalau dijalankan hari Senin, geser jam beberapa hari. |
+| `tes/` | Uji otomatis: `node tes/api7_test.js` (logika API) dan `node tes/ui7_test.js` (alur aplikasi di browser), `node tes/lebar_test.js` (tata letak tablet, landscape, dan HP), `node tes/sw_test.js` (buka cepat & versi baru), `node tes/slip_test.js` (slip upah & cetak), `node tes/bon_test.js` (catatan bon), `node tes/uang_test.js` (uang usaha & pribadi), `node tes/pembeli_test.js`, `node tes/suplier_test.js`, `node tes/kontak_test.js`, dan `node tes/cepat_test.js` (simpan tanpa menunggu, satu panggilan, kiriman ulang tidak dobel), dan `node tes/lokal_test.js` (simpanan di HP). Uji slip & bon memakai minggu berjalan: kalau dijalankan hari Senin, geser jam beberapa hari. |
 
 ## Memperbarui
 

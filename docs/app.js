@@ -18,7 +18,14 @@
   // Awalan "sembada7." (bukan "sembada.") supaya tidak tercampur dengan data aplikasi versi lama,
   // dan bukan "kepuh." karena Catatan Sembada Kepuh berada di alamat (origin) yang sama.
   var AWALAN = 'sembada7.';
-  function simpan(k, v) { try { localStorage.setItem(AWALAN + k, JSON.stringify(v)); } catch (e) { /* abaikan */ } }
+  function simpan(k, v) {
+    var isi;
+    try { isi = JSON.stringify(v); localStorage.setItem(AWALAN + k, isi); } catch (e) {
+      // Penyimpanan HP penuh: salinan riwayat (bisa dimuat ulang) dibuang dulu, catatan & antrian tetap tersimpan.
+      if (isi === undefined || k.indexOf('terbaru.') === 0) return;
+      try { buangAwalan('terbaru.'); localStorage.setItem(AWALAN + k, isi); } catch (e2) { /* abaikan */ }
+    }
+  }
   function ambil(k, d) {
     try { var v = localStorage.getItem(AWALAN + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; }
   }
@@ -868,7 +875,7 @@
     var siap = antrian.filter(function (a) { return a.status !== 'galat'; });
     if (!siap.length) return Promise.resolve();
     mengirim = true; perbaruiStatus();
-    var terkirim = 0, putus = false, segar = null;
+    var terkirim = 0, putus = false, segar = null, tabBerubah = {};
     // Kiriman terakhir minta ringkasan & uang terbaru dihitung sekalian (API 3.19), jadi tidak perlu memuat lagi.
     var hangat = !!(konfig && konfig.fitur && konfig.fitur.banyak);
     var urut = siap.reduce(function (p, item, i) {
@@ -886,6 +893,8 @@
           if (r && r.ok) {
             antrian = antrian.filter(function (a) { return a.id !== item.id; });
             terkirim++; simpanAntrian();
+            if (item.tab) tabBerubah[item.tab] = 1;
+            if (item.kelompok === 'bon') tabBerubah['Kas'] = 1;   // bon ikut tercatat di Kas
             if (r.segar) segar = r.segar;
             if (item.aksi && PENERIMA[item.aksi]) { try { PENERIMA[item.aksi](r, item); } catch (e) { /* data dimuat ulang nanti */ } }
             return true;
@@ -907,6 +916,9 @@
         if (segar && !antrian.some(function (a) { return a.status !== 'galat'; })) terimaSegar(segar);
         else segarkanRingkasanBeranda();
         segarkanLayarNanti();
+        // Riwayat tab yang berubah diperbarui di belakang (yang sedang dibuka memuat sendiri).
+        var tabs = Object.keys(tabBerubah).filter(function (t) { return FORM[t] && location.hash !== '#/terbaru/' + FORM[t].kunci; });
+        if (tabs.length) sinkronLatar({tabs: tabs});
       }
       perbaruiStatus();
       if (location.hash === '#/antrian') tampilkan();
@@ -1051,6 +1063,7 @@
           location.hash = r.akses.wajibGanti ? '#/sandi' : '#/';
           tampilkan();
           kirimAntrian();
+          setTimeout(function () { sinkronLatar({paksa: true}); }, 2500);
         });
       }).catch(function (e) { layarMasuk(e.message, pengguna); });
     });
@@ -1058,7 +1071,8 @@
 
   function keluar(pesan, kabariServer) {
     if (kabariServer && sesi) panggil('keluar', {}).catch(function () { /* abaikan */ });
-    sesi = null; buang('sesi'); buang('ringkasan'); buang('bon'); buang('uang'); buangAwalan('terbaru.');
+    sesi = null; buang('sesi'); buang('ringkasan'); buang('bon'); buang('uang'); buang('pembeli'); buang('suplier'); buangAwalan('terbaru.');
+    sinkronWaktu = 0;
     drafTampilan = null;
     terapkanTampilan();
     layarMasuk(pesan);
@@ -3313,6 +3327,101 @@
       ' yang sama sudah tersimpan di HP ini dan menunggu dikirim.\n\nTetap simpan?');
   }
 
+  // Catatan baru yang masih di antrian, dalam bentuk catatan Riwayat (terbaru dulu). Angka yang dihitung Google
+  // (harga per kg, total, minyak per sulingan) diperkirakan di HP; upah dari tarif menunggu terkirim.
+  function catatanTunggu(tab, saringD) {
+    var out = [];
+    for (var ai = antrian.length - 1; ai >= 0; ai--) {
+      var a = antrian[ai];
+      if (a.aksi || a.tab !== tab) continue;
+      var dasar = salinObj(a.nilai || {});
+      Object.keys(dasar).forEach(function (h) { if (Array.isArray(dasar[h])) dasar[h] = dasar[h].join(', '); });   // seperti di Sheet
+      if (!dasar['Diisi oleh']) dasar['Diisi oleh'] = akses().nama || '';
+      if (tab === 'Kas' && a.jenis === 'pindah') {
+        var ke = dasar['Dari'] === 'Pribadi' ? 'Usaha' : 'Pribadi';
+        dasar['Jenis'] = 'Pindah uang'; dasar['Kategori'] = 'Pindah uang'; dasar['Ke'] = ke; dasar['Dompet'] = dasar['Dari'] + ' → ' + ke;
+      } else if (tab === 'Kas' && dukungDompet() && !dasar['Dompet']) {
+        var kk = cariInduk('Kategori Kas', 'Kategori', dasar['Kategori']);
+        dasar['Dompet'] = kk && /pribadi/i.test(kk.nilai['Kelompok'] || '') ? 'Pribadi' : 'Usaha';
+      }
+      if (saringD && tab === 'Kas' && a.jenis !== 'pindah' && dasar['Dompet'] !== saringD) continue;
+      var angka = function (v) { var x = Number(v); return isFinite(x) ? x : 0; };
+      if (tab === 'Ambil Bahan' && dasar['Uang beli bahan (Rp)'] === undefined && dasar['Uang dibawa (Rp)'] !== undefined) {
+        dasar['Uang beli bahan (Rp)'] = angka(dasar['Uang dibawa (Rp)']) - angka(dasar['Uang sisa (Rp)']) - angka(dasar['Biaya lain di jalan (Rp)']);
+      }
+      if (tab === 'Ambil Bahan' && dasar['Harga bahan per kg (Rp)'] === undefined && angka(dasar['Berat bahan (kg)']) > 0) {
+        dasar['Harga bahan per kg (Rp)'] = Math.round(angka(dasar['Uang beli bahan (Rp)']) / angka(dasar['Berat bahan (kg)']));
+      }
+      if (tab === 'Penjualan' && dasar['Total (Rp)'] === undefined && angka(dasar['Harga satuan (Rp)']) && angka(dasar['Jumlah'])) {
+        dasar['Total (Rp)'] = Math.round(angka(dasar['Harga satuan (Rp)']) * angka(dasar['Jumlah']));
+      }
+      if (tab === 'Saring Minyak' && dasar['Minyak per sulingan (kg)'] === undefined && angka(dasar['Jumlah sulingan yang disaring']) > 0) {
+        dasar['Minyak per sulingan (kg)'] = Math.round(angka(dasar['Minyak (kg)']) / angka(dasar['Jumlah sulingan yang disaring']) * 1000) / 1000;
+      }
+      var baris = a.baris && a.baris.length ? a.baris : [null];
+      baris.forEach(function (r, i) {
+        var v = salinObj(dasar);
+        if (r) Object.keys(r).forEach(function (h) { v[h] = r[h]; });
+        if (v['Upah kerja lain (Rp)'] !== undefined) { v['Upah (Rp)'] = v['Upah kerja lain (Rp)']; if (!v['Pekerjaan']) v['Pekerjaan'] = 'Kerja lain'; }
+        out.push({id: 'q:' + a.id + ':' + i, nilai: v, menunggu: true, baru: true});
+      });
+    }
+    return out;
+  }
+
+  // ------------------------------------------------------------ simpanan di HP, diperbarui diam-diam
+  // Riwayat semua catatan, catatan bon, data pembeli & supplier, ringkasan, dan uang disimpan di HP. Saat aplikasi
+  // dibuka/kembali dibuka (paling sering 5 menit sekali) dan setelah antrian terkirim, semuanya diperbarui di belakang
+  // lewat satu-dua panggilan "banyak". Layar mana pun langsung tampil dari HP, lalu menyusul data terbaru.
+  var sinkronWaktu = 0, sinkronJalan = null;
+  var SINKRON_JEDA = 5 * 60000;
+  function tabRiwayat() { return menuTerurut().map(function (m) { return m.tab; }).filter(function (t) { return FORM[t] && (boleh(t) || admin()); }); }
+  function riwayatTertunda(tab) { return antrian.some(function (a) { return a.aksi && a.tab === tab && a.status !== 'galat'; }); }
+  function sinkronLatar(opsi) {
+    opsi = opsi || {};
+    if (!sesi || !konfig || !bisaBanyak() || akses().wajibGanti || navigator.onLine === false) return Promise.resolve(false);
+    // Sedang memperbarui: permintaan tab tertentu (sesudah mengirim) dijalankan setelahnya supaya datanya sudah termasuk.
+    if (sinkronJalan) return opsi.tabs ? sinkronJalan.then(function () { return sinkronLatar(opsi); }) : sinkronJalan;
+    var penuh = !opsi.tabs;
+    if (penuh && !opsi.paksa && Date.now() - sinkronWaktu < SINKRON_JEDA) return Promise.resolve(false);
+    var minta = [];
+    (opsi.tabs || tabRiwayat()).forEach(function (t) {
+      if (!FORM[t] || !(boleh(t) || admin())) return;
+      var k = FORM[t].kunci;
+      minta.push({aksi: 'terbaru', tab: t, n: jumlahRiwayat[k] || (TAB_KELOMPOK[t] ? 60 : 15), simpanKe: k});
+      var sd = t === 'Kas' && dukungDompet() ? ambil('riwayatDompet', '') : '';
+      if (sd && SARING_DOMPET.indexOf(sd) > 0) minta.push({aksi: 'terbaru', tab: t, n: jumlahRiwayat[k + '.' + sd] || 15, dompet: sd, simpanKe: k + '.' + sd});
+    });
+    if (penuh && admin()) minta.push({aksi: 'bon'}, {aksi: 'pembeli'}, {aksi: 'suplier'});
+    if (penuh && admin() && !ringkasanJalan && Date.now() - ringkasanWaktu > 60000) minta.push({aksi: 'ringkasan'});
+    if (penuh && dukungDompet() && !uangJalan && Date.now() - uangWaktu > 60000) minta.push({aksi: 'uang'});
+    if (!minta.length) return Promise.resolve(false);
+    var potong = [];
+    for (var i = 0; i < minta.length; i += 8) potong.push(minta.slice(i, i + 8));
+    var jalan = potong.reduce(function (p, bagian) {
+      return p.then(function () {
+        var kirim = bagian.map(function (m) { var x = salinObj(m); delete x.simpanKe; return x; });
+        return panggil('banyak', {minta: kirim}).then(function (r) {
+          if (!r || !r.ok || !Array.isArray(r.hasil)) return;
+          bagian.forEach(function (m, j) { try { simpanHasilSinkron(m, r.hasil[j]); } catch (e) { /* lewati */ } });
+        });
+      });
+    }, Promise.resolve());
+    sinkronJalan = jalan.then(function () { if (penuh) sinkronWaktu = Date.now(); return true; }, function () { return false; });
+    sinkronJalan.then(function () { sinkronJalan = null; });
+    return sinkronJalan;
+  }
+  // Hasil pembaruan disimpan, kecuali ada perubahan di HP yang belum terkirim (perkiraan di HP tetap dipakai).
+  function simpanHasilSinkron(m, h) {
+    if (!h || !h.ok) return;
+    if (m.aksi === 'terbaru') { if (!riwayatTertunda(m.tab)) simpan('terbaru.' + m.simpanKe, h); }
+    else if (m.aksi === 'bon') { if (!tungguKelompok('bon')) simpan('bon', {bon: h.bon, jual: h.jual, cara: h.cara, kategoriKeluar: h.kategoriKeluar}); }
+    else if (m.aksi === 'pembeli') { if (!tungguKelompok('pembeli')) simpan('pembeli', {daftar: h.daftar, totalSemua: h.totalSemua, jenis: h.jenis}); }
+    else if (m.aksi === 'suplier') { if (!tungguKelompok('suplier')) simpan('suplier', {daftar: h.daftar}); }
+    else if (m.aksi === 'ringkasan') terimaSegar({ringkasan: h});
+    else if (m.aksi === 'uang') terimaSegar({uang: h});
+  }
+
   // Riwayat Kas pemilik bisa disaring per uang (semua / usaha / pribadi); tiap pilihan punya simpanan sendiri di HP.
   var SARING_DOMPET = ['', 'Usaha', 'Pribadi'];
   function cacheRiwayat(kunci, ubahFn) {
@@ -3382,9 +3491,19 @@
         (saringD ? '<p class="redup info-saring">Hanya catatan uang ' + (saringD === 'Usaha' ? 'usaha' : 'pribadi') +
           '. Pindah uang antara usaha dan pribadi tampil di keduanya.</p>' : '');
     }
+    // Catatan baru yang masih di HP tampil paling atas (bertanda "belum terkirim"); ketuk untuk membuka daftar Belum terkirim.
+    var htmlLokal = function () {
+      var lokal = catatanTunggu(tab, saringD);
+      return lokal.length ? htmlEntri(tab, {data: lokal, total: lokal.length}).replace(/data-idx="/g, 'data-tunggu="') : '';
+    };
     var isiDaftar = function (r) {
-      if (saringD && (!r.data || !r.data.length)) return '<div class="kosong">Belum ada catatan uang ' + (saringD === 'Usaha' ? 'usaha' : 'pribadi') + '.</div>';
-      return htmlEntri(tab, r);
+      var atas = htmlLokal();
+      if (!r || !r.data || !r.data.length) {
+        if (atas) return atas;
+        if (saringD) return '<div class="kosong">Belum ada catatan uang ' + (saringD === 'Usaha' ? 'usaha' : 'pribadi') + '.</div>';
+        return htmlEntri(tab, {data: []});
+      }
+      return atas + htmlEntri(tab, r);
     };
     var htmlTunggu = function () {
       var baru = antrian.filter(function (a) { return a.tab === tab && !a.aksi; }).length;
@@ -3397,7 +3516,7 @@
     var cache = ambil('terbaru.' + kc, null);
     var data = cache;
     kerangka('Riwayat', 'Catatan terakhir di Google Sheet', pilih + '<div id="kotak-tunggu">' + htmlTunggu() + '</div><div id="daftar-entri" class="kisi-entri">' +
-      (cache ? isiDaftar(cache) : '<div class="memuat">Memuat…</div>') + '</div>', {aktif: 'terbaru', muat: true});
+      (cache ? isiDaftar(cache) : htmlLokal() + '<div class="memuat">Memuat…</div>') + '</div>', {aktif: 'terbaru', muat: true});
     var kotakSaring = document.querySelector('.saring-dompet');
     if (kotakSaring) kotakSaring.addEventListener('change', function (ev) {
       if (ev.target.name !== 'saring-dompet') return;
@@ -3532,6 +3651,7 @@
         });
         return;
       }
+      if (ev.target.closest('[data-tunggu]')) { location.hash = '#/antrian'; return; }
       var baris = ev.target.closest('[data-idx]');
       if (baris) { var d = ambilData(baris); if (d) tampilRincian(tab, data.kepala, d); }
     });
@@ -3603,7 +3723,7 @@
         '<h3><span>' + esc(judul) + '</span><small>' + esc(g('Diisi oleh') || String(g('Timestamp')).slice(0, 10)) + ' ›</small></h3>' +
         baris.map(function (x) { return '<p>' + x + '</p>'; }).join('') +
         (ket ? '<div class="ket">' + esc(ket) + '</div>' : '') +
-        (d.menunggu ? '<div class="label-tunggu">' + ikon('awan') + 'Perubahan belum terkirim</div>' :
+        (d.menunggu ? '<div class="label-tunggu">' + ikon('awan') + (d.baru ? 'Belum terkirim' : 'Perubahan belum terkirim') + '</div>' :
           (admin() ? '<div class="aksi-entri"><button class="tombol kedua" data-ubah="1" data-idx="' + idx + '">Ubah</button>' +
           '<button class="tombol bahaya" data-hapus="1" data-idx="' + idx + '" data-judul="' + esc(judul) + '">Hapus</button></div>' : '')) +
         '</div>';
@@ -5446,9 +5566,9 @@
     if (angka) { ev.preventDefault(); bukaRincianAngka(angka.dataset.angka, angka.dataset.id, angka.dataset.jenis); }
   });
   window.addEventListener('hashchange', tampilkan);
-  window.addEventListener('online', function () { perbaruiStatus(); kirimAntrian(); });
+  window.addEventListener('online', function () { perbaruiStatus(); kirimAntrian().then(function () { sinkronLatar(); }); });
   window.addEventListener('offline', perbaruiStatus);
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) kirimAntrian(); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) kirimAntrian().then(function () { sinkronLatar(); }); });
   setInterval(function () { if (antrian.length) kirimAntrian(); }, 30000);
   window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); promptPasang = e; });
 
@@ -5479,6 +5599,8 @@
     (konfigJalanAwal || muatKonfig()).then(function () {
       var h = location.hash;
       if (!h || h === '#/' || (h.indexOf('#/isi/') === 0 && !document.getElementById('formulir'))) tampilkan();
+      // Sesudah Beranda termuat: semua riwayat dll. diperbarui di belakang.
+      setTimeout(function () { kirimAntrian().then(function () { sinkronLatar(); }); }, 1500);
     }, function () { /* pakai data tersimpan */ });
     kirimAntrian();
   }
