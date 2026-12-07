@@ -1723,28 +1723,34 @@ function terbaru_(ss, akses, req) {
   });
   data.sort(function (a, b) { return a.tgl < b.tgl ? 1 : a.tgl > b.tgl ? -1 : a.urut - b.urut; });
   // Kas milik pemilik: dompet setiap catatan, dan catatan pindah uang ikut tampil di antaranya.
+  // req.dompet ('Usaha'/'Pribadi'): hanya catatan uang itu (pindah uang tetap tampil karena menyangkut keduanya).
   var dompet = tab === 'Kas' && akses.pemilik ? petaDompetKas_(ss) : null;
   var petaKat = dompet ? petaKategoriKas_(ss) : null;
+  var iKel = kepala.indexOf('Kelompok'), iKat = kepala.indexOf('Kategori');
+  var saring = dompet && DOMPET.indexOf(teks_(req.dompet)) >= 0 ? teks_(req.dompet) : '';
   if (dompet) {
+    data.forEach(function (d) {
+      var kunci = kunciW_(d.r[1]);
+      var kel = (iKel >= 0 ? teks_(d.r[iKel]) : '') || ((petaKat[iKat >= 0 ? teks_(d.r[iKat]) : ''] || {}).kel || '');
+      d.dompet = (kunci && dompet[kunci]) || dompetBawaan_(kel);
+    });
+    if (saring) data = data.filter(function (d) { return d.dompet === saring; });
     data = gabungUrut_(data, bacaPindah_(ss).sort(urutBaru_).map(function (p) { return {pindah: p, tgl: p.tgl, w: p.w}; }));
   }
-  var iKel = kepala.indexOf('Kelompok'), iKat = kepala.indexOf('Kategori');
   var rahasia = (akses.pemilik || akses.admin) ? [] : ['Upah (Rp)', 'Pos upah'];
   var hasil = data.slice(0, n).map(function (d) {
     if (d.pindah) return {id: 'p:' + d.pindah.id, nilai: nilaiPindah_(d.pindah)};
     var nilai = {};
     kepala.forEach(function (h, j) { if (h && rahasia.indexOf(h) < 0) nilai[h] = nilaiUntukAplikasi_(h, d.r[j]); });
-    if (dompet) {
-      var kunci = kunciW_(d.r[1]);
-      var kel = (iKel >= 0 ? teks_(d.r[iKel]) : '') || ((petaKat[iKat >= 0 ? teks_(d.r[iKat]) : ''] || {}).kel || '');
-      nilai['Dompet'] = (kunci && dompet[kunci]) || dompetBawaan_(kel);
-    }
+    if (dompet) nilai['Dompet'] = d.dompet;
     var id = tab === 'Produksi Suling' ? teks_(d.r[iId]) : 'r' + (d.urut + 2) + '|' + tandaBaris_(d.r.slice(1, 1 + nIsi));
     return {id: id, nilai: nilai};
   });
   var kepalaKirim = kepala.filter(function (h) { return rahasia.indexOf(h) < 0; });
   if (dompet && kepalaKirim.indexOf('Dompet') < 0) kepalaKirim.push('Dompet');
-  return {ok: true, tab: tab, kepala: kepalaKirim, total: data.length, data: hasil};
+  var keluar = {ok: true, tab: tab, kepala: kepalaKirim, total: data.length, data: hasil};
+  if (saring) keluar.dompetSaring = saring;
+  return keluar;
 }
 
 // ---------------------------------------------------------------- UBAH & HAPUS CATATAN

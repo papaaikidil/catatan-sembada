@@ -4,7 +4,7 @@
 // "Versi baru siap" (dipakai setelah diketuk, atau otomatis saat aplikasi dibuka berikutnya).
 // Nama cache berawalan "sembada-" dan hanya cache berawalan itu yang dibersihkan,
 // supaya tidak mengganggu aplikasi Catatan Sembada Kepuh di alamat yang sama.
-const CACHE = 'sembada-v24';
+const CACHE = 'sembada-v25';
 const ASET = ['./', './index.html', './app.js', './style.css', './config.js', './manifest.webmanifest', './ikon-192.png', './logo.png'];
 
 function kabari() {

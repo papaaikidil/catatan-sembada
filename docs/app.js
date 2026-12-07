@@ -3266,11 +3266,11 @@
         else bidang.forEach(function (b) { if (b.h && !b.k) nilaiUbah[b.h] = nilai[b.h] !== undefined ? nilai[b.h] : ''; });
         konfirmasi(tab, bidangKonfirmasi, nilai, null, function () {
           // Riwayat di HP langsung memakai isian baru; perubahannya dikirim di belakang lewat antrian.
-          var kr = 'terbaru.' + kunci, cr = ambil(kr, null);
-          if (cr && cr.data) {
+          cacheRiwayat(kunci, function (cr, sd) {
             cr.data.forEach(function (d) { if (d.id === ubah.id) { gabungUbah(d.nilai, nilaiUbah); d.menunggu = true; } });
-            simpan(kr, cr);
-          }
+            // Uangnya diganti (usaha ↔ pribadi): catatan pindah ke daftar uang yang lain.
+            if (sd) cr.data = cr.data.filter(function (d) { return /^p:/.test(d.id) || !d.nilai['Dompet'] || d.nilai['Dompet'] === sd; });
+          });
           var tglU = nilaiUbah['Tanggal'] || ubah.nilai['Tanggal'] || '';
           antriAksi('ubah', {tab: tab, id: ubah.id, nilai: nilaiUbah}, {label: 'Ubah ' + labelTab(tab), kelompok: 'riwayat', tab: tab,
             ringkas: (tglU ? tglIndo(tglU) + ' · ' : '') + ringkasUbah(nilaiUbah)});
@@ -3311,6 +3311,15 @@
     if (!dobel) return true;
     return confirm(labelTab(tab) + ' tanggal ' + tglIndo(nilai['Tanggal']) + ' untuk ' + (tab === 'Absensi' ? 'orang' : 'alat') +
       ' yang sama sudah tersimpan di HP ini dan menunggu dikirim.\n\nTetap simpan?');
+  }
+
+  // Riwayat Kas pemilik bisa disaring per uang (semua / usaha / pribadi); tiap pilihan punya simpanan sendiri di HP.
+  var SARING_DOMPET = ['', 'Usaha', 'Pribadi'];
+  function cacheRiwayat(kunci, ubahFn) {
+    SARING_DOMPET.forEach(function (sd) {
+      var kr = 'terbaru.' + kunci + (sd ? '.' + sd : ''), cr = ambil(kr, null);
+      if (cr && cr.data) { ubahFn(cr, sd); simpan(kr, cr); }
+    });
   }
 
   // Isian yang diubah dipasang di catatan Riwayat yang tersimpan di HP (perkiraan sampai terkirim).
@@ -3356,10 +3365,27 @@
     if (!tab) { kerangka('Riwayat', '', '<div class="kosong">Tidak ada catatan.</div>', {aktif: 'terbaru'}); return; }
     var k = FORM[tab].kunci;
     var kelompok = !!TAB_KELOMPOK[tab];
-    var n = jumlahRiwayat[k] || (kelompok ? 60 : 15);
+    // Kas (pemilik): pilihan Semua / Uang usaha / Uang pribadi, diingat di HP.
+    var pakaiDompet = tab === 'Kas' && dukungDompet();
+    var saringD = pakaiDompet ? ambil('riwayatDompet', '') : '';
+    if (SARING_DOMPET.indexOf(saringD) < 0) saringD = '';
+    var kc = k + (saringD ? '.' + saringD : '');
+    var n = jumlahRiwayat[kc] || (kelompok ? 60 : 15);
     var pilih = '<div class="pilih-tab">' + tabBoleh.map(function (t) {
       return '<button data-ke="#/terbaru/' + FORM[t].kunci + '" class="' + (t === tab ? 'aktif' : '') + '">' + esc(labelTab(t)) + '</button>';
     }).join('') + '</div>';
+    if (pakaiDompet) {
+      pilih += '<div class="chips saring-dompet" role="radiogroup" aria-label="Tampilkan uang">' +
+        [['', 'Semua'], ['Usaha', 'Uang usaha'], ['Pribadi', 'Uang pribadi']].map(function (x) {
+          return '<label class="chip"><input type="radio" name="saring-dompet" value="' + x[0] + '"' + (saringD === x[0] ? ' checked' : '') + '><span>' + esc(x[1]) + '</span></label>';
+        }).join('') + '</div>' +
+        (saringD ? '<p class="redup info-saring">Hanya catatan uang ' + (saringD === 'Usaha' ? 'usaha' : 'pribadi') +
+          '. Pindah uang antara usaha dan pribadi tampil di keduanya.</p>' : '');
+    }
+    var isiDaftar = function (r) {
+      if (saringD && (!r.data || !r.data.length)) return '<div class="kosong">Belum ada catatan uang ' + (saringD === 'Usaha' ? 'usaha' : 'pribadi') + '.</div>';
+      return htmlEntri(tab, r);
+    };
     var htmlTunggu = function () {
       var baru = antrian.filter(function (a) { return a.tab === tab && !a.aksi; }).length;
       var ubahan = antrian.filter(function (a) { return a.tab === tab && a.aksi; }).length;
@@ -3368,10 +3394,17 @@
       if (ubahan) bag.push(ubahan + ' perubahan');
       return bag.length ? '<div class="pratinjau awas" id="tunggu-riwayat">' + esc(bag.join(' dan ')) + ' masih di HP, belum masuk Sheet.</div>' : '';
     };
-    var cache = ambil('terbaru.' + k, null);
+    var cache = ambil('terbaru.' + kc, null);
     var data = cache;
     kerangka('Riwayat', 'Catatan terakhir di Google Sheet', pilih + '<div id="kotak-tunggu">' + htmlTunggu() + '</div><div id="daftar-entri" class="kisi-entri">' +
-      (cache ? htmlEntri(tab, cache) : '<div class="memuat">Memuat…</div>') + '</div>', {aktif: 'terbaru', muat: true});
+      (cache ? isiDaftar(cache) : '<div class="memuat">Memuat…</div>') + '</div>', {aktif: 'terbaru', muat: true});
+    var kotakSaring = document.querySelector('.saring-dompet');
+    if (kotakSaring) kotakSaring.addEventListener('change', function (ev) {
+      if (ev.target.name !== 'saring-dompet') return;
+      simpan('riwayatDompet', ev.target.value);
+      window.scrollTo(0, 0);
+      layarTerbaru(kunci);
+    });
     var pilihTab = document.querySelector('.pilih-tab .aktif');
     if (pilihTab && pilihTab.scrollIntoView) pilihTab.scrollIntoView({block: 'nearest', inline: 'center'});
     // Jangkar gulir: catatan yang sedang terlihat tetap di tempatnya walau di atasnya ada yang berubah
@@ -3397,7 +3430,7 @@
     };
     // Kembali dari "Ubah" (disimpan atau batal): kembali ke posisi catatan tadi, bukan ke paling atas.
     var yTujuan = null, jTujuan = null;
-    if (posisiRiwayat && posisiRiwayat.k === k) {
+    if (posisiRiwayat && posisiRiwayat.k === kc) {
       window.scrollTo(0, posisiRiwayat.y);
       if (posisiRiwayat.id) { jTujuan = {id: posisiRiwayat.id, atas: posisiRiwayat.atas}; pasangJangkar(jTujuan); }
       if (!cache) yTujuan = posisiRiwayat.y;   // daftar belum ada: gulir setelah termuat
@@ -3414,18 +3447,23 @@
     };
     var muat = function () {
       gantiTunggu();
-      panggil('terbaru', {tab: tab, n: n}).then(function (r) {
+      panggil('terbaru', saringD ? {tab: tab, n: n, dompet: saringD} : {tab: tab, n: n}).then(function (r) {
         if (!r.ok) throw new Error(r.galat || 'Gagal memuat.');
+        // Apps Script lama belum bisa menyaring: disaring di HP dari catatan yang terambil.
+        if (saringD && !r.dompetSaring && r.data) {
+          r.data = r.data.filter(function (d) { return /^p:/.test(d.id) || (d.nilai && d.nilai['Dompet'] === saringD); });
+          r.total = r.data.length;
+        }
         if (masihTunggu() && data && data.data && data.data.length >= n) return;
         data = r;
-        simpan('terbaru.' + k, r);
+        simpan('terbaru.' + kc, r);
         var el = document.getElementById('daftar-entri');
         if (el && location.hash.indexOf('#/terbaru') === 0) {
           // Posisi gulir dipertahankan: daftar diganti di tempat, tidak loncat ke atas.
           var y = yTujuan !== null ? yTujuan : window.scrollY;
           var j = jTujuan || jangkar();
           yTujuan = null; jTujuan = null;
-          el.innerHTML = htmlEntri(tab, r);
+          el.innerHTML = isiDaftar(r);
           window.scrollTo(0, y);
           pasangJangkar(j);
           gantiTunggu();
@@ -3435,7 +3473,7 @@
         if (!el) return;
         var tLebih = el.querySelector('[data-lebih]');
         if (tLebih && tLebih.disabled) {
-          n = jumlahRiwayat[k] = Math.max(n - (kelompok ? 80 : 20), kelompok ? 60 : 15);
+          n = jumlahRiwayat[kc] = Math.max(n - (kelompok ? 80 : 20), kelompok ? 60 : 15);
           tLebih.disabled = false;
           tLebih.textContent = 'Tampilkan lebih banyak';
           toast(e.jaringan ? 'Perlu sinyal untuk memuat catatan lainnya.' : e.message, 5000);
@@ -3455,7 +3493,7 @@
       if (tLebih) {
         // Muat lebih banyak di tempat: layar tidak dibangun ulang, jadi tidak kembali ke atas.
         if (tLebih.disabled) return;
-        n = jumlahRiwayat[k] = Math.min(n + (kelompok ? 80 : 20), 300);
+        n = jumlahRiwayat[kc] = Math.min(n + (kelompok ? 80 : 20), 300);
         tLebih.disabled = true;
         tLebih.textContent = 'Memuat…';
         muat();
@@ -3467,7 +3505,7 @@
         if (!du) return;
         sedangDiubah = {tab: tab, id: du.id, nilai: du.nilai};
         var eu = cariEntri(du.id);
-        posisiRiwayat = {k: k, y: window.scrollY, id: du.id, atas: eu ? eu.getBoundingClientRect().top : 0};
+        posisiRiwayat = {k: kc, y: window.scrollY, id: du.id, atas: eu ? eu.getBoundingClientRect().top : 0};
         location.hash = '#/ubah/' + k;
         return;
       }
@@ -3481,10 +3519,12 @@
           if (j && j.id === dh.id) j = null;
           data.data = data.data.filter(function (x) { return x.id !== dh.id; });
           data.total = Math.max(0, (data.total || 1) - 1);
-          simpan('terbaru.' + k, data);
+          simpan('terbaru.' + kc, data);
+          // Juga hilang dari daftar pilihan uang yang lain (Semua / usaha / pribadi).
+          cacheRiwayat(k, function (cr) { cr.data = cr.data.filter(function (x) { return x.id !== dh.id; }); });
           antriAksi('hapus', {tab: tab, id: dh.id}, {label: 'Hapus ' + labelTab(tab), ringkas: judul, kelompok: 'riwayat', tab: tab});
           ringkasanBasi();
-          wadah.innerHTML = htmlEntri(tab, data);
+          wadah.innerHTML = isiDaftar(data);
           window.scrollTo(0, y);
           if (!pasangJangkar(j)) window.scrollTo(0, y);
           gantiTunggu();

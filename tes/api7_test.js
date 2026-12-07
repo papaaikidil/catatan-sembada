@@ -1041,6 +1041,19 @@ cek('Laba bersih: laba usaha − pengembangan − cicilan − keluarga − proye
   assert.ok(rw.data.findIndex(d => d.nilai['Keterangan'] === 'pinjam') > rw.data.indexOf(pindahR), 'pindah uang (dicatat belakangan) di atas catatan sebelumnya');
   const rwTata = P({ aksi: 'terbaru', token: tokTata, tab: 'Kas', n: 50 });
   assert.ok(!rwTata.data.some(d => /^p:/.test(d.id)) && !rwTata.kepala.includes('Dompet') && rwTata.data.every(d => d.nilai['Dompet'] === undefined));
+  // Riwayat Kas dipisah per uang: hanya catatan uang itu, pindah uang tampil di keduanya; jumlah total ikut tersaring.
+  const rwP = P({ aksi: 'terbaru', token: tok, tab: 'Kas', n: 50, dompet: 'Pribadi' });
+  const rwU = P({ aksi: 'terbaru', token: tok, tab: 'Kas', n: 50, dompet: 'Usaha' });
+  assert.strictEqual(rwP.dompetSaring, 'Pribadi');
+  assert.ok(rwP.data.every(d => /^p:/.test(d.id) || d.nilai['Dompet'] === 'Pribadi') && rwP.data.some(d => d.nilai['Keterangan'] === 'jajan (bawaan: pribadi)'));
+  assert.ok(rwU.data.every(d => /^p:/.test(d.id) || d.nilai['Dompet'] === 'Usaha') && rwU.data.some(d => d.nilai['Keterangan'] === 'bensin usaha'));
+  assert.ok(rwP.data.some(d => d.id === pindahR.id) && rwU.data.some(d => d.id === pindahR.id), 'pindah uang di keduanya');
+  assert.strictEqual(rwP.total + rwU.total - 1, rw.total, 'usaha + pribadi = semua (pindah uang dihitung sekali)');
+  assert.deepStrictEqual(rwP.data.find(d => d.nilai['Keterangan'] === 'jajan (bawaan: pribadi)').id, rw.data.find(d => d.nilai['Keterangan'] === 'jajan (bawaan: pribadi)').id, 'ID sama dengan daftar Semua');
+  assert.strictEqual(P({ aksi: 'terbaru', token: tok, tab: 'Kas', n: 1, dompet: 'Pribadi' }).total, rwP.total, 'total untuk "tampilkan lebih banyak"');
+  const rwTataP = P({ aksi: 'terbaru', token: tokTata, tab: 'Kas', n: 50, dompet: 'Pribadi' });
+  assert.ok(!rwTataP.dompetSaring && rwTataP.total === rwTata.total, 'pencatat: pilihan uang diabaikan');
+  assert.ok(!P({ aksi: 'terbaru', token: tok, tab: 'Kas', n: 50, dompet: 'Lain' }).dompetSaring, 'pilihan tidak dikenal = semua');
 
   // Ubah dompet catatan Kas (tanggal ikut diubah: baris pindah posisi, dompet tetap menempel).
   const bensinP = rw.data.find(d => d.nilai['Keterangan'] === 'bensin pribadi');
@@ -1121,7 +1134,7 @@ cek('Laba bersih: laba usaha − pengembangan − cicilan − keluarga − proye
   assert.strictEqual(uang().pribadi, pribadiAkhir - 10000 + 500000, 'pemberian otomatis menambah uang pribadi');
   assert.strictEqual(P({ aksi: 'ringkasan', token: tok, segar: true }).minggu[0].labaBersih, lbSebelum, 'pemberian pribadi tidak menambah laba bersih');
 }
-cek('Uang usaha & pribadi: dompet Kas di tab terpisah, pindah uang lewat Kas, hitung uang (terpisah/jadi satu), bayar upah, penjualan lunas belakangan, hanya pemilik');
+cek('Uang usaha & pribadi: dompet Kas di tab terpisah, pindah uang lewat Kas, riwayat Kas dipisah per uang, hitung uang (terpisah/jadi satu), bayar upah, penjualan lunas belakangan, hanya pemilik');
 
 // ------------------------------------------------------------------ 10g. Lebih cepat: baca sekali, banyak sekaligus, cache terdampak, hangatkan, idKirim
 {

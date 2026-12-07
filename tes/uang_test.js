@@ -197,6 +197,21 @@ async function tungguAngka(page, usaha, pribadi, akar) {
   assert.ok(/Uang usaha → uang pribadi Rp2\.000\.000/.test(teksRiwayat));
   assert.ok(/dari uang pribadi/.test(teksRiwayat) && /bensin pakai uang sendiri/.test(teksRiwayat));
   await page.screenshot({ path: path.join(OUT, 'uang-riwayat.png') });
+  // Riwayat Kas dipisah: Uang pribadi / Uang usaha (pindah uang tampil di keduanya), pilihan diingat.
+  const teksDaftar = () => page.textContent('#daftar-entri');
+  await pilih(page, 'saring-dompet', 'Pribadi');
+  await page.waitForFunction(() => /Hanya catatan uang pribadi/.test(document.body.textContent) && !document.querySelector('#daftar-entri .memuat'));
+  await page.waitForFunction(() => /bensin pakai uang sendiri/.test(document.getElementById('daftar-entri').textContent) && !/service disel/.test(document.getElementById('daftar-entri').textContent));
+  assert.ok(/Pindah uang/.test(await teksDaftar()), 'pindah uang ikut di uang pribadi');
+  await page.screenshot({ path: path.join(OUT, 'uang-riwayat-pribadi.png') });
+  await pilih(page, 'saring-dompet', 'Usaha');
+  await page.waitForFunction(() => /service disel/.test(document.getElementById('daftar-entri').textContent) && !/bensin pakai uang sendiri/.test(document.getElementById('daftar-entri').textContent));
+  assert.ok(/Pindah uang/.test(await teksDaftar()) && !/jajan anak/.test(await teksDaftar()));
+  await page.goto(ASAL + '#/');
+  await page.goto(ASAL + '#/terbaru/kas');
+  await page.waitForSelector('.saring-dompet input[value="Usaha"]:checked');
+  await pilih(page, 'saring-dompet', '');
+  await page.waitForFunction(() => /bensin pakai uang sendiri/.test(document.getElementById('daftar-entri').textContent) && /service disel/.test(document.getElementById('daftar-entri').textContent));
   const idx = await page.$$eval('#daftar-entri .entri', xs => xs.findIndex(x => /Pindah uang/.test(x.textContent)));
   await page.click('#daftar-entri .entri:nth-child(' + (idx + 1) + ') [data-ubah]');
   await page.waitForSelector('#formulir');
@@ -211,7 +226,7 @@ async function tungguAngka(page, usaha, pribadi, akar) {
   await page.waitForFunction(() => location.hash === '#/terbaru/kas');
   await terkirim(page);
   assert.deepStrictEqual(objek('Pindah Uang').map(p => p['Jumlah (Rp)']), [1500000]);
-  cek('Riwayat Kas: pindah uang & pilihan uang tampil; pindah uang diubah lewat formulir Kas (jenisnya tetap)');
+  cek('Riwayat Kas: pindah uang & pilihan uang tampil; dipisah Uang usaha / Uang pribadi; pindah uang diubah lewat formulir Kas (jenisnya tetap)');
 
   // 6. Layar Uang: dari mana angkanya, catatan sesudah dihitung, hitung lagi (masih jadi satu) dengan selisih.
   await page.goto(ASAL + '#/uang');
@@ -256,6 +271,9 @@ async function tungguAngka(page, usaha, pribadi, akar) {
   {
     const b = await buka(browser, { pengguna: 'tata', sandi: '1234' });
     assert.strictEqual(await b.page.$('#kotak-uang'), null);
+    await b.page.goto(ASAL + '#/terbaru/kas');
+    await b.page.waitForSelector('#daftar-entri .entri');
+    assert.strictEqual(await b.page.$('.saring-dompet'), null, 'pencatat: tanpa pilihan uang di Riwayat Kas');
     await b.page.goto(ASAL + '#/isi/kas');
     await b.page.waitForSelector('#formulir');
     assert.deepStrictEqual(await b.page.$$eval('#formulir .bidang', xs => xs.map(x => x.dataset.h)), ['Tanggal', 'Kategori', 'Jumlah (Rp)', 'Keterangan']);

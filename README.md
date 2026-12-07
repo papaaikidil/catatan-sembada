@@ -55,6 +55,9 @@ Catatan lama tidak diubah.
     kelompok Lainnya… "Pemasukan pribadi". Otomatis masuk uang pribadi dan tidak ikut laba bersih maupun Rekap (bukan hasil usaha).
     Jangan pakai "Pemasukan lain" untuk ini, karena itu menambah laba bersih.
   - Riwayat Kas menampilkan uang yang dipakai dan catatan pindah uang (bisa diubah/dihapus). Laba dan Rekap tidak berubah.
+  - **Riwayat Kas dipisah** (3.20): pilihan *Semua · Uang usaha · Uang pribadi* di atas Riwayat Kas (pilihan terakhir diingat
+    di HP). Disaring di Apps Script (`terbaru` dengan `dompet`), jadi "Tampilkan lebih banyak" tetap per uang; pindah uang
+    tampil di keduanya. Catatan yang uangnya diganti lewat Ubah langsung pindah daftar. Pencatat tidak melihat pilihan ini.
   - Data di tab baru (dibuat otomatis): **Pindah Uang**, **Hitung Uang**, **Bayar Upah**, dan tab tersembunyi **Dompet Kas**
     (pilihan uang per catatan Kas, dikunci dengan Timestamp baris Kas). Tab Kas dan isinya tidak diubah sama sekali.
 - **Laba bersih** (3.17): kotak baru di Ringkasan (minggu & bulan) dan di Beranda, sesudah Laba usaha. Laba bersih = laba usaha

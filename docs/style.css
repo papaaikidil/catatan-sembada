@@ -741,3 +741,8 @@ mark { background: #fde68a; color: inherit; border-radius: .1875rem; padding: 0 
 .entri.menunggu, .baris-entri.menunggu, .baris-angka.menunggu { opacity: .8; }
 .entri.menunggu { border-style: dashed; }
 .tunggu-kirim { margin-bottom: var(--celah); }
+
+/* Riwayat Kas pemilik: saring uang usaha / pribadi (3.20) */
+.saring-dompet { margin: -.25rem 0 .75rem; }
+.saring-dompet .chip span { min-height: 2.375rem; padding: .375rem .75rem; font-size: .875rem; }
+.info-saring { margin: -.25rem 0 .75rem; font-size: .8125rem; }
