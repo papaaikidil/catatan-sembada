@@ -734,3 +734,10 @@ mark { background: #fde68a; color: inherit; border-radius: .1875rem; padding: 0 
 .tombol-kontak { margin: .25rem 0 .75rem; min-height: 3rem; }
 .tombol-kontak svg { width: 1.125rem; height: 1.125rem; }
 .catatan-kontak { margin: -.25rem 0 .75rem; padding: .625rem .75rem; border-radius: .75rem; background: var(--aksen-muda); font-size: .875rem; line-height: 1.45; }
+
+/* Perubahan yang belum terkirim (3.19): langsung tampil di HP, dikirim di belakang */
+.label-tunggu { display: flex; align-items: center; gap: .375rem; margin-top: .5rem; font-size: .8125rem; font-weight: 600; color: var(--teks-2); }
+.label-tunggu svg { width: 1rem; height: 1rem; flex: none; }
+.entri.menunggu, .baris-entri.menunggu, .baris-angka.menunggu { opacity: .8; }
+.entri.menunggu { border-style: dashed; }
+.tunggu-kirim { margin-bottom: var(--celah); }

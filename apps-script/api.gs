@@ -129,14 +129,100 @@ function keluaranJson_(o) {
   return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
 }
 
-// Aksi yang hanya membaca. Aksi lain (simpan, ubah, hapus, kelola, timbang, batas, ...) membuang cache ringkasan.
+// Aksi yang hanya membaca. Aksi lain (simpan, ubah, hapus, kelola, timbang, batas, ...) membuang cache yang terdampak.
 var AKSI_BACA = {masuk: 1, keluar: 1, config: 1, logo: 1, terbaru: 1, ringkasan: 1, stok: 1, batas: 1, penggunaDaftar: 1, bon: 1, pembeli: 1, suplier: 1,
-  uang: 1};
+  uang: 1, banyak: 1};
+
+// Lebih cepat (aplikasi 3.19):
+//  - Permintaan baca: setiap tab cukup dibaca sekali per permintaan (MEMO_BACA_), walau dipakai ringkasan, uang, dan config.
+//  - "banyak": beberapa permintaan baca sekaligus (misalnya config + ringkasan + uang saat aplikasi dibuka) = satu kali jeda.
+//  - Setelah menulis, hanya cache yang terdampak yang dibuang (kontak pembeli tidak membuang ringkasan, hitung uang tidak
+//    membuang ringkasan, dst.). Kalau req.hangatkan, ringkasan & uang langsung dihitung ulang di permintaan yang sama
+//    (aplikasi mengirimnya di belakang) dan ikut dikirim balik, jadi saat Beranda dibuka angkanya sudah siap.
+//  - req.idKirim (kiriman dari antrian aplikasi): kiriman yang sama tidak dijalankan dua kali walau terkirim ulang.
+var AKSES_PERMINTAAN_ = null;
 
 function layani_(ss, req) {
-  var hasil = layaniInti_(ss, req);
-  if (!AKSI_BACA[teks_(req.aksi)]) hapusCacheRingkasan_();
-  return hasil;
+  var aksi = teks_(req.aksi), baca = !!AKSI_BACA[aksi];
+  MEMO_BACA_ = baca ? {} : null;
+  AKSES_PERMINTAAN_ = null;
+  try {
+    var idKirim = baca ? '' : teks_(req.idKirim).slice(0, 60);
+    if (idKirim && sudahDikirim_(idKirim)) return {ok: true, dobel: true};
+    var hasil = layaniInti_(ss, req);
+    if (!baca) {
+      buangCacheTerdampak_(req);
+      if (hasil && hasil.ok && idKirim) tandaiDikirim_(idKirim);
+      if (hasil && hasil.ok && req.hangatkan && AKSES_PERMINTAAN_) {
+        MEMO_BACA_ = {};
+        try { hasil.segar = hangatkan_(ss, AKSES_PERMINTAAN_); } catch (e) { /* hanya bonus */ }
+      }
+    }
+    return hasil;
+  } finally {
+    MEMO_BACA_ = null;
+  }
+}
+
+// Kiriman antrian yang sudah dijalankan (400 terakhir), supaya kiriman ulang tidak dobel.
+function sudahDikirim_(id) {
+  try { return (PropertiesService.getScriptProperties().getProperty('idKirim') || '').split(',').indexOf(id) >= 0; } catch (e) { return false; }
+}
+function tandaiDikirim_(id) {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var ids = (props.getProperty('idKirim') || '').split(',').filter(function (x) { return x; });
+    ids.push(id.replace(/,/g, ''));
+    while (ids.length > 400 || ids.join(',').length > 8500) ids.shift();
+    props.setProperty('idKirim', ids.join(','));
+  } catch (e) { /* tidak wajib */ }
+}
+
+// Cache yang dibuang setelah aksi tulis: r = ringkasan (termasuk stok), u = uang usaha & pribadi. Aksi yang tidak
+// tercantum membuang keduanya (aman).
+var CACHE_TERDAMPAK = {pembeliSimpan: '', pembeliHapus: '', suplierSimpan: '', suplierHapus: '', penggunaSimpan: '', sandiUbah: '',
+  tampilanSimpan: '', uangHitung: 'u', uangBayarUpah: 'u', stokCatat: 'r', stokUbah: 'r', batasSimpan: 'r'};
+function buangCacheTerdampak_(req) {
+  var aksi = teks_(req.aksi), apa = CACHE_TERDAMPAK[aksi];
+  if (apa === undefined) {
+    apa = 'ru';
+    var tab = teks_(req.tab);
+    if (aksi === 'simpan' || aksi === 'ubah' || aksi === 'hapus') {
+      if (tab === 'Kas' && (teks_(req.jenis) === 'pindah' || /^p:/.test(teks_(req.id)))) apa = 'u';
+      else if (tab === 'Saring Minyak' || tab === SH_LAPORAN) apa = 'r';
+    }
+  }
+  if (!apa) return;
+  try {
+    var cache = CacheService.getScriptCache();
+    if (apa.indexOf('r') >= 0) cache.remove(REV_RINGKASAN + '_n');
+    if (apa.indexOf('u') >= 0) cache.remove(REV_UANG + '_n');
+  } catch (e) { /* cache tidak wajib */ }
+}
+
+// Ringkasan & uang terbaru untuk dikirim balik setelah menulis (dari cache kalau tidak terdampak).
+function hangatkan_(ss, akses) {
+  var out = {};
+  if (akses.admin && !akses.wajibGanti) {
+    var r = ringkasanCepat_(ss, akses, {});
+    if (r && r.ok) { delete r.dariCache; out.ringkasan = r; }
+  }
+  if (akses.pemilik && !akses.wajibGanti) {
+    var u = uangCepat_(ss, akses, {});
+    if (u && u.ok) out.uang = u.uang;
+  }
+  return out;
+}
+
+// Beberapa permintaan baca sekaligus: req.minta = [{aksi, ...}, ...]. Hasilnya berurutan di "hasil".
+var AKSI_BANYAK = {config: 1, logo: 1, terbaru: 1, ringkasan: 1, stok: 1, batas: 1, penggunaDaftar: 1, bon: 1, pembeli: 1, suplier: 1, uang: 1};
+function banyak_(ss, akses, req) {
+  var minta = Array.isArray(req.minta) ? req.minta.slice(0, 8) : [];
+  return {ok: true, hasil: minta.map(function (m) {
+    var aksi = teks_(m && m.aksi);
+    if (!AKSI_BANYAK[aksi]) return {ok: false, galat: 'Aksi tidak dikenal: ' + aksi};
+    try { return jalankanAksi_(ss, akses, aksi, m); } catch (e) { return {ok: false, galat: String(e && e.message ? e.message : e)}; }
+  })};
 }
 
 function layaniInti_(ss, req) {
@@ -149,8 +235,14 @@ function layaniInti_(ss, req) {
 
   var akses = cekSesi_(ss, req.token);
   if (!akses) return {ok: false, kode: 'SESI', galat: 'Sesi sudah berakhir. Silakan masuk lagi.'};
+  AKSES_PERMINTAAN_ = akses;
   if (aksi === 'keluar') return keluarSesi_(req.token);
   if (aksi === 'sandiUbah') return denganKunci_(function () { return sandiUbah_(ss, akses, req); });
+  if (aksi === 'banyak') return banyak_(ss, akses, req);
+  return jalankanAksi_(ss, akses, aksi, req);
+}
+
+function jalankanAksi_(ss, akses, aksi, req) {
   if (aksi === 'config') return config_(ss, akses);
   if (aksi === 'logo') return logo_(ss);
   if (akses.wajibGanti) return {ok: false, kode: 'GANTI', galat: 'Ganti sandi sementara dulu sebelum mencatat.'};
@@ -217,6 +309,8 @@ function namaSheet_(tab) { return tab === 'Absensi' ? SH_ABSENSI : tab; }
 function rpTeks_(n) { return 'Rp' + Math.round(Number(n) || 0).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.'); }
 function bulat_(n, d) { var f = Math.pow(10, d === undefined ? 2 : d); return Math.round(n * f) / f; }
 function idBaru_() { return Utilities.getUuid().replace(/-/g, '').slice(0, 16); }
+// ID yang dibuat aplikasi untuk catatan baru (dikirim lewat antrian), supaya perubahan berikutnya di antrian bisa merujuknya.
+function idDariAplikasi_(v) { var x = teks_(v); return /^[0-9a-f]{16}$/.test(x) ? x : ''; }
 
 // Tanggal apa pun menjadi 'yyyy-MM-dd' (WIB). Kosong kalau bukan tanggal.
 function tglKunci_(v) {
@@ -240,8 +334,24 @@ function angka_(v) {
 }
 
 function kepalaSheet_(sh) {
+  if (MEMO_BACA_) return gridSheet_(sh).kepala;
   return sh.getRange(1, 1, 1, Math.max(sh.getLastColumn(), 1)).getValues()[0].map(teks_);
 }
+
+// Seluruh isi tab (judul + baris) dalam satu kali baca. Selama permintaan baca, hasilnya diingat (MEMO_BACA_) sehingga
+// tab yang dipakai ringkasan, uang, stok, dan config cukup dibaca sekali. Isinya tidak boleh diubah oleh pemakainya.
+var MEMO_BACA_ = null;
+function gridSheet_(sh) {
+  var nama = sh.getName();
+  if (MEMO_BACA_ && MEMO_BACA_[nama]) return MEMO_BACA_[nama];
+  var akhir = sh.getLastRow(), lebar = Math.max(sh.getLastColumn(), 1);
+  var semua = akhir >= 1 ? sh.getRange(1, 1, akhir, lebar).getValues() : [[]];
+  var g = {kepala: semua[0].map(teks_), data: semua.slice(1)};
+  if (MEMO_BACA_) MEMO_BACA_[nama] = g;
+  return g;
+}
+// Dipanggil kalau permintaan baca ternyata menulis (misalnya memindahkan absensi lama): bacaan yang diingat dibuang.
+function memoBasi_() { if (MEMO_BACA_) MEMO_BACA_ = {}; }
 
 // Membuat tab kalau belum ada (dengan judul kolom).
 function siapkanSheet_(ss, nama, kepala, sembunyi) {
@@ -386,8 +496,7 @@ function akunDariPin_(ss) {
 function bacaPengguna_(ss) {
   var sh = siapkanAkun_(ss);
   if (sh.getLastRow() < 2) return [];
-  var kepala = kepalaSheet_(sh);
-  var data = sh.getRange(2, 1, sh.getLastRow() - 1, kepala.length).getValues();
+  var grid = gridSheet_(sh), kepala = grid.kepala, data = grid.data;
   var k = function (h) { return kepala.indexOf(h); };
   return data.map(function (r, i) {
     var g = function (h) { var j = k(h); return j >= 0 ? r[j] : ''; };
@@ -720,10 +829,8 @@ function bacaMaster_(ss, tab) {
   var src = SUMBER_MASTER[tab];
   var sh = ss.getSheetByName(src.sheet || SH_DAFTAR);
   if (!sh) return [];
-  var lastRow = sh.getLastRow(), lastCol = sh.getLastColumn();
-  if (lastRow < 2 || lastCol < 1) return [];
-  var kepala = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(teks_);
-  var data = sh.getRange(2, 1, lastRow - 1, lastCol).getValues();
+  if (sh.getLastRow() < 2 || sh.getLastColumn() < 1) return [];
+  var grid = gridSheet_(sh), kepala = grid.kepala, data = grid.data;
   var out = [];
 
   if (src.daftar) {
@@ -786,6 +893,7 @@ function pastikanKolom_(sh, nama, coba) {
   if (!kolom) kolom = kepala.length + 1;
   if (kolom > sh.getMaxColumns()) sh.insertColumnsAfter(sh.getMaxColumns(), kolom - sh.getMaxColumns());
   sh.getRange(1, kolom).setValue(nama);
+  memoBasi_();
   return kolom;
 }
 
@@ -1078,7 +1186,7 @@ function config_(ss, akses) {
         return {id: m.id, nilai: m.nilai, aktif: m.aktif};
       });
   });
-  return {ok: true, versiApi: API_VERSI, akses: akses, master: master, fitur: {dompet: true},
+  return {ok: true, versiApi: API_VERSI, akses: akses, master: master, fitur: {dompet: true, banyak: true, antrianAksi: true},
     skema: akses.admin ? skemaMaster_(definisiMaster_(ss)) : null,
     pengaturan: {namaUsaha: app.namaUsaha || 'Sembada Karya Wangi', namaAplikasi: app.namaAplikasi || 'Catatan Sembada', awalMinggu: 'Senin'},
     tampilan: jsonAman_(app.tampilanV7 || '{}', {}), logoTanda: tandaLogo_(app.logo || '')};
@@ -1489,7 +1597,9 @@ function pindahkanAbsensiLama_(ss) {
 function cobaPindahkanAbsensiLama_(ss) {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(5000)) return;
-  try { pindahkanAbsensiLama_(ss); } catch (e) { /* tidak boleh menggagalkan permintaan */ } finally { lock.releaseLock(); }
+  var n = 0;
+  try { n = pindahkanAbsensiLama_(ss); } catch (e) { /* tidak boleh menggagalkan permintaan */ } finally { lock.releaseLock(); }
+  if (n) memoBasi_();
 }
 
 // ---------------------------------------------------------------- PRODUKSI SULING (SATU BARIS PER ALAT PER HARI)
@@ -1521,9 +1631,12 @@ function rapikanProduksi_(sh) {
 function bacaProduksi_(ss) {
   var sh = ss.getSheetByName(SH_PRODUKSI);
   if (!sh || sh.getLastRow() < 2) return [];
-  return sh.getRange(2, 2, sh.getLastRow() - 1, 11).getValues().map(function (r, i) {
-    return {baris: i + 2, waktu: r[0], tgl: tglKunci_(r[1]), alat: teks_(r[2]), operator: teks_(r[3]), n: angka_(r[4]),
-      kondisi: teks_(r[5]), ket: teks_(r[6]), upah: angka_(r[7]), oleh: teks_(r[8]), id: teks_(r[9]), idIsian: teks_(r[10])};
+  // Kolom B sampai L.
+  var g = function (r, j) { return r[j] === undefined ? '' : r[j]; };
+  return gridSheet_(sh).data.map(function (x, i) {
+    var r = x.slice(1, 12);
+    return {baris: i + 2, waktu: g(r, 0), tgl: tglKunci_(g(r, 1)), alat: teks_(g(r, 2)), operator: teks_(g(r, 3)), n: angka_(g(r, 4)),
+      kondisi: teks_(g(r, 5)), ket: teks_(g(r, 6)), upah: angka_(g(r, 7)), oleh: teks_(g(r, 8)), id: teks_(g(r, 9)), idIsian: teks_(g(r, 10))};
   }).filter(function (x) { return x.tgl; });
 }
 
@@ -1848,7 +1961,9 @@ function angkaRekap_(v) {
 // (sama untuk semua pengguna yang boleh mengatur) dan langsung dibuang setiap ada perubahan data lewat aplikasi.
 // Ubahan langsung di Google Sheet terlihat paling lambat CACHE_RINGKASAN_DETIK kemudian, atau langsung lewat tombol
 // muat ulang di layar Ringkasan (segar: true). Ganti REV_RINGKASAN kalau bentuk data ringkasan berubah.
-var CACHE_RINGKASAN_DETIK = 600;
+// Cache dibuang otomatis setiap ada catatan baru dari aplikasi; batas waktu ini hanya untuk perubahan yang diketik langsung
+// di Google Sheet (tombol muat ulang di aplikasi selalu menghitung ulang).
+var CACHE_RINGKASAN_DETIK = 1800;
 var REV_RINGKASAN = 'rk20261127';
 
 function ringkasanCepat_(ss, akses, req) {
@@ -2008,7 +2123,7 @@ function rincianPeriode_(ss, sets) {
   var ah = ss.getSheetByName(SH_ABSENSI);
   if (ah && ah.getLastRow() >= 2) {
     // Kolom C (Tanggal) sampai K (Pekerjaan lain).
-    ah.getRange(2, 3, ah.getLastRow() - 1, 9).getValues().forEach(function (r) {
+    gridSheet_(ah).data.map(function (x) { var r = x.slice(2, 11); while (r.length < 9) r.push(''); return r; }).forEach(function (r) {
       var k = tglKunci_(r[0]);
       periodeDari_(sets, k).forEach(function (m) {
         m._hari[k] = true;
@@ -2197,9 +2312,9 @@ function keteranganMinggu_(ss, minggu) {
   var baca = function (nama, f) {
     var sh = ss.getSheetByName(nama);
     if (!sh || sh.getLastRow() < 2) return;
-    var kepala = kepalaSheet_(sh);
+    var grid = gridSheet_(sh), kepala = grid.kepala;
     var g = function (r, h) { var j = kepala.indexOf(h); return j >= 0 ? r[j] : ''; };
-    sh.getRange(2, 1, sh.getLastRow() - 1, kepala.length).getValues().forEach(function (r) { f(r, g); });
+    grid.data.forEach(function (r) { f(r, g); });
   };
   baca('Ambil Bahan', function (r, g) { tambah(tglKunci_(g(r, 'Tanggal')), 'Ambil bahan', g(r, 'Keterangan')); });
   baca('Saring Minyak', function (r, g) {
@@ -2266,10 +2381,10 @@ function keteranganMinggu_(ss, minggu) {
 
 function bacaKolom_(ss, nama, judul) {
   var sh = ss.getSheetByName(nama);
-  if (!sh || sh.getLastRow() < 2) return [];
-  var kepala = kepalaSheet_(sh);
-  var idx = judul.map(function (h) { return kepala.indexOf(h); });
-  return sh.getRange(2, 1, sh.getLastRow() - 1, kepala.length).getValues().map(function (r) {
+  if (!sh) return [];
+  var g = gridSheet_(sh);
+  var idx = judul.map(function (h) { return g.kepala.indexOf(h); });
+  return g.data.map(function (r) {
     return idx.map(function (j) { return j >= 0 ? r[j] : ''; });
   });
 }
@@ -2468,9 +2583,9 @@ function stokUbah_(ss, akses, req) {
 // Bon tidak otomatis masuk Kas maupun Rekap (kasbon bukan biaya).
 
 function bacaTabel_(sh) {
-  if (!sh || sh.getLastRow() < 2) return [];
-  var kepala = kepalaSheet_(sh);
-  return sh.getRange(2, 1, sh.getLastRow() - 1, kepala.length).getValues().map(function (r, i) {
+  if (!sh) return [];
+  var g = gridSheet_(sh), kepala = g.kepala;
+  return g.data.map(function (r, i) {
     var v = {};
     kepala.forEach(function (h, j) { if (h) v[h] = r[j]; });
     return {baris: i + 2, v: v};
@@ -2954,7 +3069,7 @@ function pembeliSimpan_(ss, akses, req) {
       if (pj) return {ok: false, galat: 'Nama "' + lama.nama + '" sudah dipakai di catatan Penjualan, jadi tidak bisa diganti di sini supaya total pembeliannya tetap cocok. Tulis nama orangnya di "Nama kontak".'};
     }
     var kepala = kepalaSheet_(sh);
-    var isi = {'ID': lama ? lama.id : idBaru_(), 'Timestamp': new Date(), 'Nama': n.nama, 'Jenis': n.jenis, 'Nama kontak': n.kontak, 'No HP': n.hp,
+    var isi = {'ID': lama ? lama.id : (idDariAplikasi_(req.idBaru) || idBaru_()), 'Timestamp': new Date(), 'Nama': n.nama, 'Jenis': n.jenis, 'Nama kontak': n.kontak, 'No HP': n.hp,
       'Email': n.email, 'Alamat': n.alamat, 'Website': n.web, 'Catatan': n.catatan, 'Diubah oleh': akses.nama};
     var baris = lama ? lama.baris : sh.getLastRow() + 1;
     pastikanBaris_(sh, baris);
@@ -3050,7 +3165,7 @@ function suplierSimpan_(ss, akses, req) {
     var kembar = semua.filter(function (c) { return c !== lama && normalNama_(c.nama) === normalNama_(n.nama); })[0];
     if (kembar) return {ok: false, galat: '"' + kembar.nama + '" sudah ada di data supplier. Buka lalu ubah datanya.'};
     var kepala = kepalaSheet_(sh);
-    var isi = {'ID': lama ? lama.id : idBaru_(), 'Timestamp': new Date(), 'Nama': n.nama, 'Supplier apa': n.barang, 'No HP': n.hp,
+    var isi = {'ID': lama ? lama.id : (idDariAplikasi_(req.idBaru) || idBaru_()), 'Timestamp': new Date(), 'Nama': n.nama, 'Supplier apa': n.barang, 'No HP': n.hp,
       'Alamat': n.alamat, 'Catatan': n.catatan, 'Diubah oleh': akses.nama};
     var baris = lama ? lama.baris : sh.getLastRow() + 1;
     pastikanBaris_(sh, baris);
@@ -3379,7 +3494,10 @@ function hitungUang_(ss, opsi) {
 }
 
 function uangUntukAplikasi_(u) { delete u.kunciPiutang; return u; }
-function hasilUang_(ss) { hapusCacheRingkasan_(); return {ok: true, uang: uangUntukAplikasi_(hitungUang_(ss))}; }
+function hasilUang_(ss) {
+  try { CacheService.getScriptCache().remove(REV_UANG + '_n'); } catch (e) { /* cache tidak wajib */ }
+  return {ok: true, uang: uangUntukAplikasi_(hitungUang_(ss))};
+}
 
 function uangCepat_(ss, akses, req) {
   if (!akses.pemilik) return {ok: false, galat: GALAT_UANG_PEMILIK};

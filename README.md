@@ -100,8 +100,23 @@ Catatan lama tidak diubah.
 - **Tanggal masa depan**: semua isian boleh diisi untuk besok atau beberapa hari ke depan (paling jauh 30 hari),
   dengan peringatan di layar "Periksa lagi".
 - **Cepat dibuka**: aplikasi dibuka dari salinan di HP (tidak menunggu sinyal); versi baru diambil di belakang dan
-  ditawarkan lewat "Versi baru aplikasi sudah siap". Ringkasan disimpan sebentar di server (cache 10 menit) dan
+  ditawarkan lewat "Versi baru aplikasi sudah siap". Ringkasan disimpan sebentar di server (cache 30 menit) dan
   dihitung ulang setiap ada catatan baru lewat aplikasi; tombol muat ulang di Ringkasan selalu menghitung ulang.
+- **Lebih cepat** (3.19, perlu api.gs terbaru):
+  - *Simpan tanpa menunggu*: Hitung uang, Bayar upah, Atur stok, Catatan bon (bon baru, ubah, cicil, lunas, hapus, ke Kas,
+    tandai penjualan lunas), Data pembeli, Data supplier, serta Ubah/Hapus di Riwayat langsung tertutup dan angkanya langsung
+    berubah di layar (perkiraan, dihitung dengan cara yang sama dengan API). Pengirimannya lewat antrian yang sama dengan
+    catatan baru: tanpa sinyal tetap tersimpan di HP, tampil di "Belum terkirim", dan dikirim saat sinyal kembali. Yang belum
+    terkirim diberi tanda "belum terkirim" dan tidak bisa diubah dulu; data dari Google tidak menimpa perkiraan sampai semua
+    perubahannya terkirim. Setiap kiriman membawa tanda unik (`idKirim`), jadi kalau jawaban Google hilang di jalan, kiriman
+    ulang tidak menulis dua kali. Pembeli & supplier baru memakai ID dari HP supaya bisa langsung dibuka.
+  - *Satu panggilan*: saat aplikasi dibuka, pengaturan + ringkasan + uang diminta sekaligus (aksi `banyak`, paling banyak 8).
+    Kiriman terakhir di antrian minta ringkasan & uang terbaru ikut dibawa pulang (`hangatkan`), jadi Beranda tidak perlu
+    memuat lagi.
+  - *Hitung yang perlu saja*: dalam satu permintaan setiap tab dibaca sekali (memo baca); setelah menulis hanya cache yang
+    terdampak yang dibuang (mis. data pembeli/supplier tidak membuang ringkasan; hitung uang & bayar upah hanya membuang
+    cache uang; atur stok hanya ringkasan).
+  - Apps Script lama: aplikasi kembali ke cara lama (satu per satu) secara otomatis.
 - **Tablet dan layar landscape**: menu pindah ke samping kiri, beranda dan ringkasan dibagi dua kolom
   (ringkasan minggu di kiri; stok, peringatan, dan tombol catatan di kanan), riwayat dan menu Kelola berjajar,
   formulir dua kolom di dalam panel, dan rincian tampil sebagai kotak di tengah. Di HP tegak tampilannya tetap sama.
@@ -114,7 +129,7 @@ Catatan lama tidak diubah.
 | `apps-script/api.gs` | API versi 7. Ditempel di file "api" pada project Apps Script "Sembada Sheet". |
 | `apps-script/Kode.gs`, `urut_otomatis.gs`, `ubah_kondisi_bahan.gs` | Cadangan file Apps Script lain di project yang sama (form, pengurutan otomatis). |
 | `android/` | Pembungkus APK Android. Isinya hanya membuka aplikasi web, jadi perbaikan aplikasi tidak perlu pasang ulang APK. |
-| `tes/` | Uji otomatis: `node tes/api7_test.js` (logika API) dan `node tes/ui7_test.js` (alur aplikasi di browser), `node tes/lebar_test.js` (tata letak tablet, landscape, dan HP), `node tes/sw_test.js` (buka cepat & versi baru), `node tes/slip_test.js` (slip upah & cetak), `node tes/bon_test.js` (catatan bon), dan `node tes/uang_test.js` (uang usaha & pribadi). |
+| `tes/` | Uji otomatis: `node tes/api7_test.js` (logika API) dan `node tes/ui7_test.js` (alur aplikasi di browser), `node tes/lebar_test.js` (tata letak tablet, landscape, dan HP), `node tes/sw_test.js` (buka cepat & versi baru), `node tes/slip_test.js` (slip upah & cetak), `node tes/bon_test.js` (catatan bon), `node tes/uang_test.js` (uang usaha & pribadi), `node tes/pembeli_test.js`, `node tes/suplier_test.js`, `node tes/kontak_test.js`, dan `node tes/cepat_test.js` (simpan tanpa menunggu, satu panggilan, kiriman ulang tidak dobel). Uji slip & bon memakai minggu berjalan: kalau dijalankan hari Senin, geser jam beberapa hari. |
 
 ## Memperbarui
 

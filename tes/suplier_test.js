@@ -32,6 +32,8 @@ async function pasang(page) {
   });
 }
 const cek = n => console.log('  ✓ ' + n);
+// 3.19: simpanan langsung tampil di HP lalu dikirim di belakang; tunggu antrian kosong sebelum memeriksa Sheet.
+async function terkirim(page) { await page.waitForFunction(() => JSON.parse(localStorage.getItem('sembada7.antrian') || '[]').length === 0); }
 async function isi(page, sel, v) { await page.fill(sel, ''); await page.fill(sel, String(v)); }
 async function pilihChip(page, nama, nilai) {
   await page.evaluate(([n, v]) => { const i = [...document.querySelectorAll('input[name="' + n + '"]')].find(x => x.value === v); i.closest('label').click(); }, [nama, nilai]);
@@ -105,6 +107,7 @@ async function tambah(page, n) {
   await page.screenshot({ path: path.join(OUT, 'suplier-rinci.png') });
   await page.locator('.tirai').last().locator('[data-aksi="tutup"]').click();
   await page.click('.tirai [data-aksi="tutup"]');
+  await terkirim(page);
   const sp = objek('Data Supplier');
   assert.deepStrictEqual([sp.length, sp[0]['Nama'], sp[0]['Supplier apa'], sp[0]['No HP']], [1, 'Pak Darmo', 'Bahan jeruk purut, Kayu bakar', '0813-1111-2222']);
   cek('tambah supplier: nama dari kotak cari, barang lebih dari satu, rincian dengan Telepon/Peta/Chat WhatsApp');
@@ -166,11 +169,13 @@ async function tambah(page, n) {
   await page.click('.tirai [data-aksi="simpan"]');
   await page.waitForSelector('.tirai .rinci-kepala');
   assert.ok(/Rp375rb/.test(await page.textContent('.tirai')));
+  await terkirim(page);
   assert.deepStrictEqual([objek('Data Supplier').length, objek('Data Supplier').find(x => x['ID'] === idDarmo)['Supplier apa']], [4, 'Kayu bakar']);
   await page.click('.tirai [data-aksi="hapus"]');
   await page.waitForFunction(() => document.querySelectorAll('.tirai').length === 2);
   await page.locator('.tirai').last().locator('[data-aksi="hapus"]').click();
   await page.waitForFunction(() => !document.querySelector('.tirai') && document.querySelectorAll('#daftar-suplier .kartu-suplier').length === 3);
+  await terkirim(page);
   assert.ok(!objek('Data Supplier').some(x => x['Nama'] === 'Pak Darmo'));
   cek('WhatsApp dari kartu; ubah barang & catatan; hapus');
 

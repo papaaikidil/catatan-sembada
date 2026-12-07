@@ -1123,6 +1123,102 @@ cek('Laba bersih: laba usaha − pengembangan − cicilan − keluarga − proye
 }
 cek('Uang usaha & pribadi: dompet Kas di tab terpisah, pindah uang lewat Kas, hitung uang (terpisah/jadi satu), bayar upah, penjualan lunas belakangan, hanya pemilik');
 
+// ------------------------------------------------------------------ 10g. Lebih cepat: baca sekali, banyak sekaligus, cache terdampak, hangatkan, idKirim
+{
+  const sh = buatData();
+  const u = muat(sh);
+  u.ctx.urutkanTab_ = s => {
+    const info = u.ctx.kolomForm_(s);
+    const akhir = s.getLastRow();
+    if (akhir >= 3) s.getRange(2, 2, akhir - 1, info.kepala.length).sort([{ column: 3, ascending: false }, { column: 2, ascending: false }]);
+  };
+  const P = req => u.panggil(req);
+  const tok = P({ aksi: 'masuk', pengguna: 'wildan', sandi: '250610' }).token;
+  const cfg = P({ aksi: 'config', token: tok });
+  assert.deepStrictEqual([cfg.fitur.banyak, cfg.fitur.antrianAksi], [true, true]);
+  const nolkan = () => Object.values(sh).forEach(s => { s.dibaca = 0; });
+  const dibaca = n => sh[n].dibaca || 0;
+
+  // Config: tab Daftar dibaca sekali walau semua data induk diambil darinya.
+  nolkan();
+  assert.ok(P({ aksi: 'config', token: tok }).ok);
+  assert.strictEqual(dibaca('Daftar'), 1, 'Daftar dibaca sekali untuk semua data induk');
+
+  // Banyak sekaligus: config + ringkasan + uang dalam satu permintaan; setiap tab cukup dibaca sekali.
+  P({ aksi: 'uangHitung', token: tok, tanggal: hariIni, cara: 'Terpisah', usaha: 1000000, pribadi: 0, upah: 0 });
+  nolkan();
+  let b = P({ aksi: 'banyak', token: tok, minta: [{ aksi: 'config' }, { aksi: 'ringkasan', segar: true }, { aksi: 'uang', segar: true }] });
+  assert.ok(b.ok, JSON.stringify(b).slice(0, 300));
+  assert.deepStrictEqual(b.hasil.map(x => x.ok), [true, true, true]);
+  assert.ok(b.hasil[0].akses && b.hasil[1].minggu && b.hasil[2].uang.ada);
+  ['Kas', 'Penjualan', 'Ambil Bahan', 'Absensi Harian', 'Daftar', 'Saring Minyak'].forEach(n => assert.ok(dibaca(n) <= 1, n + ' dibaca ' + dibaca(n) + ' kali'));
+  // Tanpa banyak (permintaan terpisah) hasilnya sama.
+  const r1 = P({ aksi: 'ringkasan', token: tok, segar: true });
+  delete r1.dihitung; delete b.hasil[1].dihitung;
+  assert.deepStrictEqual(b.hasil[1], r1, 'ringkasan lewat banyak = ringkasan biasa');
+  // Hanya aksi baca.
+  b = P({ aksi: 'banyak', token: tok, minta: [{ aksi: 'simpan', tab: 'Kas', nilai: {} }, { aksi: 'hapus' }, { aksi: 'banyak' }] });
+  assert.deepStrictEqual(b.hasil.map(x => x.ok), [false, false, false]);
+  assert.strictEqual(P({ aksi: 'banyak', token: 'salah', minta: [{ aksi: 'config' }] }).kode, 'SESI');
+  // Pekerja (bukan admin): ringkasan & uang ditolak di dalam banyak, config tetap.
+  const tokEko = P({ aksi: 'masuk', pengguna: 'eko', sandi: '9937' }).token;
+  b = P({ aksi: 'banyak', token: tokEko, minta: [{ aksi: 'config' }, { aksi: 'ringkasan' }, { aksi: 'uang' }] });
+  assert.deepStrictEqual(b.hasil.map(x => x.ok), [true, false, false]);
+
+  // Cache terdampak: kontak pembeli & hitung uang tidak membuang cache ringkasan.
+  P({ aksi: 'ringkasan', token: tok });
+  assert.ok(P({ aksi: 'ringkasan', token: tok }).dariCache);
+  assert.ok(P({ aksi: 'pembeliSimpan', token: tok, id: '', nilai: { 'Nama': 'Toko Cepat', 'No HP': '081234567890' } }).ok);
+  assert.ok(P({ aksi: 'ringkasan', token: tok }).dariCache, 'kontak pembeli tidak membuang ringkasan');
+  assert.ok(P({ aksi: 'uangBayarUpah', token: tok, tanggal: hariIni, jumlah: 1000 }).ok);
+  assert.ok(P({ aksi: 'ringkasan', token: tok }).dariCache, 'bayar upah tidak membuang ringkasan');
+  assert.ok(P({ aksi: 'uang', token: tok }).ok);
+  assert.ok(P({ aksi: 'stokCatat', token: tok, jenis: 'Timbang', kg: 3, tanggal: hariIni }).ok);
+  assert.ok(!P({ aksi: 'ringkasan', token: tok }).dariCache, 'atur stok membuang ringkasan (stok ada di ringkasan)');
+
+  // Hangatkan: setelah menulis, ringkasan & uang terbaru ikut dikirim balik dan tersimpan di cache.
+  let s1 = P({ aksi: 'simpan', token: tok, tab: 'Kas', id: 'cepat1', hangatkan: true,
+    nilai: { 'Tanggal': hariIni, 'Kategori': 'Keluarga & pribadi', 'Jumlah (Rp)': 25000, 'Keterangan': 'hangat' } });
+  assert.ok(s1.ok && s1.segar && s1.segar.ringkasan.ok && s1.segar.uang.ada);
+  assert.strictEqual(s1.segar.uang.pribadi, -25000 - 0, 'uang yang dikirim balik sudah termasuk catatan ini');
+  assert.ok(P({ aksi: 'ringkasan', token: tok }).dariCache, 'ringkasan yang dikirim balik juga sudah di cache');
+  assert.strictEqual(P({ aksi: 'uang', token: tok }).uang.pribadi, -25000);
+  const tanpa = P({ aksi: 'simpan', token: tok, tab: 'Kas', id: 'cepat2', nilai: { 'Tanggal': hariIni, 'Kategori': 'Keluarga & pribadi', 'Jumlah (Rp)': 1, 'Keterangan': 'x' } });
+  assert.ok(tanpa.ok && tanpa.segar === undefined, 'tanpa hangatkan tidak ada data tambahan');
+  // Pekerja yang menyimpan: tidak dikirimi ringkasan/uang.
+  const ek = P({ aksi: 'simpan', token: tokEko, tab: 'Laporan Suling', id: 'cepat3', hangatkan: true, nilai: { 'Tanggal': hariIni, 'Anggota tim': ['Eko'],
+    'Jumlah suling': 1, 'Kondisi bahan': 'Segar semua', 'Kondisi alat': 'Normal' } });
+  assert.ok(ek.ok, JSON.stringify(ek));
+  assert.deepStrictEqual(ek.segar, {});
+
+  // idKirim: kiriman ulang dari antrian tidak dijalankan dua kali (untuk aksi selain simpan juga).
+  const nBayar = () => (sh['Bayar Upah'].data.length);
+  const sebelum = nBayar();
+  assert.ok(P({ aksi: 'uangBayarUpah', token: tok, idKirim: 'kirim-ulang-1', tanggal: hariIni, jumlah: 5000 }).ok);
+  const ulang = P({ aksi: 'uangBayarUpah', token: tok, idKirim: 'kirim-ulang-1', tanggal: hariIni, jumlah: 5000 });
+  assert.ok(ulang.ok && ulang.dobel);
+  assert.strictEqual(nBayar(), sebelum + 1);
+  // Yang gagal boleh dikirim ulang.
+  assert.strictEqual(P({ aksi: 'uangBayarUpah', token: tok, idKirim: 'kirim-ulang-2', tanggal: hariIni, jumlah: 0 }).ok, false);
+  assert.ok(P({ aksi: 'uangBayarUpah', token: tok, idKirim: 'kirim-ulang-2', tanggal: hariIni, jumlah: 7000 }).ok);
+  assert.strictEqual(nBayar(), sebelum + 2);
+
+  // Pembeli & supplier baru memakai ID dari HP (supaya bisa langsung dibuka/diubah sebelum terkirim); ID aneh diganti.
+  const pb = P({ aksi: 'pembeliSimpan', token: tok, id: '', idBaru: 'a1b2c3d4e5f60718', nilai: { 'Nama': 'CV Cepat Wangi' } });
+  assert.ok(pb.ok && pb.id === 'a1b2c3d4e5f60718', JSON.stringify(pb).slice(0, 200));
+  const sp = P({ aksi: 'suplierSimpan', token: tok, id: '', idBaru: '0123456789abcdef', nilai: { 'Nama': 'Pak Kilat', 'Supplier apa': ['Kayu bakar'] } });
+  assert.ok(sp.ok && sp.id === '0123456789abcdef', JSON.stringify(sp).slice(0, 200));
+  const aneh = P({ aksi: 'suplierSimpan', token: tok, id: '', idBaru: '=HAPUS()', nilai: { 'Nama': 'Pak Aneh', 'Supplier apa': ['Kayu bakar'] } });
+  assert.ok(aneh.ok && /^[0-9a-f]{16}$/.test(aneh.id) && aneh.id !== '=HAPUS()');
+  // Kiriman ulang pembeli baru dengan idKirim yang sama: tidak jadi dua baris.
+  const nPb = () => sh['Data Pembeli'].data.length;
+  const awalPb = nPb();
+  assert.ok(P({ aksi: 'pembeliSimpan', token: tok, id: '', idBaru: 'ffff0000eeee1111', idKirim: 'pb-ulang', nilai: { 'Nama': 'Toko Ulang' } }).ok);
+  assert.ok(P({ aksi: 'pembeliSimpan', token: tok, id: '', idBaru: 'ffff0000eeee1111', idKirim: 'pb-ulang', nilai: { 'Nama': 'Toko Ulang' } }).dobel);
+  assert.strictEqual(nPb(), awalPb + 1);
+}
+cek('Lebih cepat: tab dibaca sekali per permintaan, banyak permintaan sekaligus, cache yang terdampak saja, hangatkan setelah menulis, kiriman ulang tidak dobel, ID pembeli/supplier dari HP');
+
 // ------------------------------------------------------------------ 11. Semua file Apps Script dimuat bersama
 const m3 = muat(buatData(), { semuaBerkas: true });
 assert.ok(m3.panggil({ aksi: 'masuk', pengguna: 'wildan', sandi: '250610' }).ok);

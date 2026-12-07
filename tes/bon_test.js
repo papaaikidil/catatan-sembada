@@ -46,7 +46,12 @@ async function isi(page, sel, v) { await page.fill(sel, ''); await page.fill(sel
 async function pilihChip(page, nama, nilai) {
   await page.evaluate(([n, v]) => { const i = [...document.querySelectorAll('input[name="' + n + '"]')].find(x => x.value === v); i.closest('label').click(); }, [nama, nilai]);
 }
-async function tungguToast(page, re) { await page.waitForFunction(r => !document.getElementById('toast').hidden && new RegExp(r).test(document.getElementById('toast').textContent), re.source); }
+async function tungguToast(page, re) {
+  await page.waitForFunction(r => !document.getElementById('toast').hidden && new RegExp(r).test(document.getElementById('toast').textContent), re.source);
+  await terkirim(page);
+}
+// 3.19: perubahan langsung tampil di HP lalu dikirim di belakang; tunggu antrian kosong sebelum memeriksa Sheet.
+async function terkirim(page) { await page.waitForFunction(() => JSON.parse(localStorage.getItem('sembada7.antrian') || '[]').length === 0); }
 
 (async () => {
   const browser = await chromium.launch();

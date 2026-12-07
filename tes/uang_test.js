@@ -55,6 +55,8 @@ async function buka(browser, opsi) {
   await page.waitForSelector('.grid-catatan');
   return { ctx, page };
 }
+// 3.19: simpanan langsung tampil di HP lalu dikirim di belakang; tunggu antrian kosong sebelum memeriksa Sheet.
+async function terkirim(page) { await page.waitForFunction(() => JSON.parse(localStorage.getItem('sembada7.antrian') || '[]').length === 0); }
 async function isi(page, sel, nilai) { await page.fill(sel, ''); await page.fill(sel, String(nilai)); }
 async function pilih(page, nama, nilai, akar) {
   const ok = await page.evaluate(([n, v, a]) => {
@@ -107,6 +109,7 @@ async function tungguAngka(page, usaha, pribadi, akar) {
   await page.waitForSelector('.tirai', { state: 'detached' });
   await tungguAngka(page, 5000000, 500000);
   assert.ok(/Upah karyawan belum dibayar[\s\S]*Uang usaha bebas dipakai[\s\S]*4\.700\.000/.test(await page.textContent('#kotak-uang')));
+  await terkirim(page);
   assert.deepStrictEqual(objek('Hitung Uang').map(h => [h['Uang usaha (Rp)'], h['Uang pribadi (Rp)'], h['Upah belum dibayar (Rp)']]), [[5000000, 500000, 300000]]);
   cek('hitung uang pertama dari Beranda: jadi patokan, upah belum dibayar mengurangi uang bebas');
 
@@ -206,6 +209,7 @@ async function tungguAngka(page, usaha, pribadi, akar) {
   await page.waitForSelector('.tirai [data-aksi="kirim"]');
   await page.click('.tirai [data-aksi="kirim"]');
   await page.waitForFunction(() => location.hash === '#/terbaru/kas');
+  await terkirim(page);
   assert.deepStrictEqual(objek('Pindah Uang').map(p => p['Jumlah (Rp)']), [1500000]);
   cek('Riwayat Kas: pindah uang & pilihan uang tampil; pindah uang diubah lewat formulir Kas (jenisnya tetap)');
 
@@ -226,6 +230,7 @@ async function tungguAngka(page, usaha, pribadi, akar) {
   await page.click('.tirai [data-aksi="simpan"]');
   await page.waitForSelector('.tirai', { state: 'detached' });
   await tungguAngka(page, 3200000 - 75000, 1850000, '#isi-uang');
+  await terkirim(page);
   const h2 = objek('Hitung Uang').find(h => h['Cara'] === 'Jadi satu');
   assert.deepStrictEqual([h2['Selisih (Rp)'], h2['Uang pribadi (Rp)']], [-75000, 1850000]);
   // Ubah & hapus hitungan terakhir dari daftar.

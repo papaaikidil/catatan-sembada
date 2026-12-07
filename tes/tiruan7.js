@@ -62,7 +62,7 @@ function buatSheet(nama, data, rumusKepala) {
         return self.rumus[r + ',' + k] || '';
       };
       const rg = {
-        getValues: ambil, getValue: () => ambil()[0][0],
+        getValues: () => { self.dibaca = (self.dibaca || 0) + 1; return ambil(); }, getValue: () => ambil()[0][0],
         getDisplayValues: () => ambil().map(r => r.map(v => isDate(v) ? formatTanggal(v, 'dd/MM/yyyy') : String(v))),
         getDisplayValue: () => { const v = ambil()[0][0]; return isDate(v) ? formatTanggal(v, 'dd/MM/yyyy') : String(v); },
         getFormulas: () => ambil().map((r, i) => r.map((v, j) => rumusSel(i, j))),

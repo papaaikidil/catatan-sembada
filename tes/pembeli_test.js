@@ -38,6 +38,8 @@ async function pasang(page) {
   });
 }
 const cek = n => console.log('  ✓ ' + n);
+// 3.19: simpanan langsung tampil di HP lalu dikirim di belakang; tunggu antrian kosong sebelum memeriksa Sheet.
+async function terkirim(page) { await page.waitForFunction(() => JSON.parse(localStorage.getItem('sembada7.antrian') || '[]').length === 0); }
 async function isi(page, sel, v) { await page.fill(sel, ''); await page.fill(sel, String(v)); }
 async function pilihChip(page, nama, nilai) {
   await page.evaluate(([n, v]) => { const i = [...document.querySelectorAll('input[name="' + n + '"]')].find(x => x.value === v); i.closest('label').click(); }, [nama, nilai]);
@@ -90,6 +92,7 @@ const namaKartu = page => page.$$eval('#daftar-pembeli .kartu-pembeli h3 > span'
   await isi(page, '.tirai [name=p5]', 'Kepuh, Boyolangu, Tulungagung');
   await page.click('.tirai [data-aksi="simpan"]');
   await page.waitForSelector('.tirai .aksi-kontak');
+  await terkirim(page);
   const kp = objek('Data Pembeli');
   assert.deepStrictEqual([kp.length, kp[0]['Nama'], kp[0]['Jenis'], kp[0]['No HP'], kp[0]['Email']], [1, 'Lusiani', 'Perorangan', '0812 3456 789', 'lusi@contoh.com']);
   const tautan = await page.$$eval('.tirai .aksi-kontak a', as => as.map(a => a.textContent.trim() + '=' + a.getAttribute('href')));
@@ -197,6 +200,7 @@ const namaKartu = page => page.$$eval('#daftar-pembeli .kartu-pembeli h3 > span'
   await page.waitForSelector('.tirai [data-aksi="hapus"]');
   await page.click('.tirai [data-aksi="hapus"]');
   await page.waitForFunction(() => !document.querySelector('.tirai') && /Kontak belum diisi/.test(document.querySelector('[data-pembeli="lusiani"]').textContent));
+  await terkirim(page);
   assert.strictEqual(objek('Data Pembeli').length, 1);
   assert.strictEqual(JSON.stringify(sheets['Penjualan'].data), pjAwal, 'tab Penjualan tidak berubah');
   cek('hapus kontak: catatan penjualan tidak berubah, pembeli tetap tampil');

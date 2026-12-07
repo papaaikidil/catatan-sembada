@@ -63,9 +63,12 @@
   var konfig = ambil('konfig', null);      // data induk, tampilan, judul kolom
   var antrian = ambil('antrian', []);      // isian yang belum terkirim
   var mengirim = false;
+  // Layar yang sedang tampil boleh memasang fungsi untuk memuat ulang datanya di tempat setelah antrian terkirim.
+  var segarkanLayar = null;
+  var konfigJalanAwal = null;
   var promptPasang = null;
   var sedangDiubah = null;                 // catatan yang sedang diubah
-  var posisiRiwayat = null;                // posisi gulir Riwayat saat "Ubah" diketuk: {k, y}, dipulihkan saat kembali
+  var posisiRiwayat = null;                // posisi gulir Riwayat saat "Ubah" diketuk: {k, y, id, atas}, dipulihkan saat kembali
   var jumlahRiwayat = {};
   var drafTampilan = null;                 // pratinjau di layar Tampilan (belum disimpan)
   var namaBaru = null, logoBaru = null;    // nama aplikasi & logo yang sedang diubah (null = tidak diubah, '' = logo bawaan)
@@ -161,8 +164,17 @@
   function toast(pesan, lama) {
     var t = document.getElementById('toast');
     t.textContent = pesan; t.hidden = false;
-    clearTimeout(toast._t);
+    clearTimeout(toast._t); clearTimeout(toast._s);
+    toast._mulai = Date.now();
     toast._t = setTimeout(function () { t.hidden = true; }, lama || 3200);
+  }
+  // Pesan susulan (mis. "Terkirim"): pesan yang sedang tampil dibiarkan terbaca dulu minimal 2,5 detik.
+  function toastSusul(pesan) {
+    var t = document.getElementById('toast');
+    var sisa = (toast._mulai || 0) + 2500 - Date.now();
+    if (t.hidden || sisa <= 0) { toast(pesan); return; }
+    clearTimeout(toast._s);
+    toast._s = setTimeout(function () { toast(pesan); }, sisa);
   }
   function q(akar, sel) { return (akar || document).querySelector(sel); }
   function qa(akar, sel) { return [].slice.call((akar || document).querySelectorAll(sel)); }
@@ -801,39 +813,122 @@
   // ------------------------------------------------------------ antrian kirim
   function simpanAntrian() { simpan('antrian', antrian); perbaruiLencana(); }
 
+  // Perubahan dari lembar (hitung uang, bayar upah, atur stok, bon, kontak, ubah/hapus di Riwayat) juga lewat antrian (3.19):
+  // layar langsung berubah memakai perkiraan di HP, pengiriman jalan di belakang (menunggu sinyal kalau perlu), lalu data
+  // dari server menggantikan perkiraannya. item: {id, aksi, data, label, ringkas, kelompok, tab?}.
+  function antriAksi(aksi, data, info) {
+    info = info || {};
+    var item = {id: idBaru(), aksi: aksi, data: data, label: info.label || 'Perubahan', ringkas: info.ringkas || '', kelompok: info.kelompok || aksi,
+      waktu: Date.now(), status: 'menunggu'};
+    if (info.tab) item.tab = info.tab;
+    antrian.push(item);
+    simpanAntrian(); perbaruiStatus(); ringkasanBasi();
+    setTimeout(kirimAntrian, 0);
+    return item;
+  }
+  // Masih ada perubahan kelompok ini yang belum terkirim (data dari server belum memuatnya).
+  function tungguKelompok(k) { return antrian.some(function (a) { return a.aksi && a.kelompok === k; }); }
+  function pesanTunggu(k) {
+    var n = antrian.filter(function (a) { return a.aksi && a.kelompok === k; }).length;
+    return n ? '<div class="pratinjau awas tunggu-kirim">' + n + ' perubahan belum terkirim. Angka di sini perkiraan sampai terkirim.</div>' : '';
+  }
+  function salinObj(o) { return JSON.parse(JSON.stringify(o)); }
+
+  // Setelah aksi lembar terkirim: data terbaru dari server dipakai kalau tidak ada lagi perubahan kelompok itu yang menunggu.
+  var PENERIMA = {
+    uangHitung: function (r) { if (r.uang && !tungguKelompok('uang')) terimaUang(r.uang); },
+    uangBayarUpah: function (r) { if (r.uang && !tungguKelompok('uang')) terimaUang(r.uang); },
+    stokCatat: function (r) { terimaStok(r); },
+    stokUbah: function (r) { terimaStok(r); },
+    bonSimpan: function (r) { terimaBon(r); },
+    bonBayar: function (r) { terimaBon(r); },
+    bonBayarOrang: function (r) { terimaBon(r); },
+    bonHapus: function (r) { terimaBon(r); },
+    pembeliSimpan: function (r) {
+      if (r.daftarBerubah) muatKonfig().catch(function () { /* daftar pilihan diperbarui saat aplikasi dibuka lagi */ });
+      if (r.daftar && !tungguKelompok('pembeli')) simpan('pembeli', {daftar: r.daftar, totalSemua: r.totalSemua, jenis: r.jenis});
+    },
+    pembeliHapus: function (r) { if (r.daftar && !tungguKelompok('pembeli')) simpan('pembeli', {daftar: r.daftar, totalSemua: r.totalSemua, jenis: r.jenis}); },
+    suplierSimpan: function (r) { if (r.daftar && !tungguKelompok('suplier')) simpan('suplier', {daftar: r.daftar}); },
+    suplierHapus: function (r) { if (r.daftar && !tungguKelompok('suplier')) simpan('suplier', {daftar: r.daftar}); }
+  };
+  function terimaStok(r) {
+    if (!r.stok || tungguKelompok('stok')) return;
+    var rk = ambil('ringkasan', null);
+    if (rk) { rk.stok = r.stok; simpan('ringkasan', rk); }
+  }
+  function terimaBon(r) {
+    if (r.peringatan) toast(r.peringatan, 9000);
+    if (!r.bon || tungguKelompok('bon')) return;
+    simpan('bon', {bon: r.bon, jual: r.jual, cara: r.cara, kategoriKeluar: r.kategoriKeluar});
+  }
+
   function kirimAntrian() {
     if (mengirim || !sesi || !antrian.length || akses().wajibGanti) return Promise.resolve();
     var siap = antrian.filter(function (a) { return a.status !== 'galat'; });
     if (!siap.length) return Promise.resolve();
     mengirim = true; perbaruiStatus();
-    var terkirim = 0;
-    var urut = siap.reduce(function (p, item) {
+    var terkirim = 0, putus = false, segar = null;
+    // Kiriman terakhir minta ringkasan & uang terbaru dihitung sekalian (API 3.19), jadi tidak perlu memuat lagi.
+    var hangat = !!(konfig && konfig.fitur && konfig.fitur.banyak);
+    var urut = siap.reduce(function (p, item, i) {
       return p.then(function (lanjut) {
         if (lanjut === false) return false;
-        var data = {tab: item.tab, id: item.id, nilai: item.nilai};
-        if (item.baris) data.baris = item.baris;
-        if (item.jenis) data.jenis = item.jenis;
-        return panggil('simpan', data).then(function (r) {
+        var aksi = 'simpan', data;
+        if (item.aksi) { aksi = item.aksi; data = salinObj(item.data); data.idKirim = item.id; }
+        else {
+          data = {tab: item.tab, id: item.id, nilai: item.nilai};
+          if (item.baris) data.baris = item.baris;
+          if (item.jenis) data.jenis = item.jenis;
+        }
+        if (hangat && i === siap.length - 1) data.hangatkan = true;
+        return panggil(aksi, data).then(function (r) {
           if (r && r.ok) {
             antrian = antrian.filter(function (a) { return a.id !== item.id; });
-            terkirim++; simpanAntrian(); return true;
+            terkirim++; simpanAntrian();
+            if (r.segar) segar = r.segar;
+            if (item.aksi && PENERIMA[item.aksi]) { try { PENERIMA[item.aksi](r, item); } catch (e) { /* data dimuat ulang nanti */ } }
+            return true;
           }
           if (r && (r.kode === 'SESI' || r.kode === 'GANTI')) return false;
           item.status = 'galat'; item.galat = (r && r.galat) || 'Ditolak server.';
           if (/tidak dikenal/i.test(item.galat)) item.galat = PESAN_API_LAMA;
           simpanAntrian(); return true;
         }, function (e) {
-          if (e.jaringan) return false;
+          if (e.jaringan) { putus = true; return false; }
           item.status = 'galat'; item.galat = e.message; simpanAntrian(); return true;
         });
       });
     }, Promise.resolve(true));
     return urut.then(function () {
       mengirim = false;
-      if (terkirim) { toast(terkirim === 1 ? 'Catatan terkirim ke Google Sheet.' : terkirim + ' catatan terkirim ke Google Sheet.'); segarkanRingkasanBeranda(); }
+      if (terkirim) {
+        toastSusul(terkirim === 1 ? 'Terkirim ke Google Sheet.' : terkirim + ' catatan terkirim ke Google Sheet.');
+        if (segar && !antrian.some(function (a) { return a.status !== 'galat'; })) terimaSegar(segar);
+        else segarkanRingkasanBeranda();
+        segarkanLayarNanti();
+      }
       perbaruiStatus();
       if (location.hash === '#/antrian') tampilkan();
+      // Yang masuk antrian selama mengirim ikut dikirim.
+      if (!putus && antrian.some(function (a) { return a.status !== 'galat' && siap.indexOf(a) < 0; })) return kirimAntrian();
     });
+  }
+
+  // Kotak masih menampilkan "belum terkirim" padahal datanya sudah dari server: digambar ulang.
+  function adaTandaTunggu(el) { return !!el.querySelector('.label-tunggu'); }
+  // Ringkasan & uang yang dikirim balik bersama kiriman terakhir: langsung dipakai di Beranda.
+  function terimaSegar(sg) {
+    if (sg.ringkasan && sg.ringkasan.ok) {
+      var h = terimaRingkasan(sg.ringkasan);
+      var k = document.getElementById('kotak-ringkas');
+      if (k && (!h.sama || adaTandaTunggu(k))) k.innerHTML = htmlRingkasMini(h.r);
+    }
+    if (sg.uang) {
+      var hu = terimaUang(sg.uang);
+      var ku = document.getElementById('kotak-uang');
+      if (ku && (!hu.sama || adaTandaTunggu(ku))) ku.innerHTML = htmlUang(hu.u);
+    }
   }
 
   function perbaruiLencana() {
@@ -888,6 +983,22 @@
       var lencana = i[3] === 'beranda' ? '<span class="lencana"' + (antrian.length ? '' : ' hidden') + '>' + antrian.length + '</span>' : '';
       return '<a href="' + i[0] + '" class="' + (aktif === i[3] ? 'aktif' : '') + '">' + ikon(i[2]) + i[1] + lencana + '</a>';
     }).join('') + '</nav>';
+  }
+
+  // Layar dimuat ulang setelah antrian terkirim; kalau ada lembar terbuka, ditunda sampai lembarnya ditutup.
+  var layarBasi = false;
+  function segarkanLayarNanti() {
+    if (!segarkanLayar) return;
+    if (!document.querySelector('.tirai')) { layarBasi = false; segarkanLayar(); return; }
+    if (!layarBasi) {
+      layarBasi = true;
+      var amati = new MutationObserver(function () {
+        if (document.querySelector('.tirai')) return;
+        amati.disconnect();
+        if (layarBasi) { layarBasi = false; if (segarkanLayar) segarkanLayar(); }
+      });
+      amati.observe(document.body, {childList: true});
+    }
   }
 
   function bukaLembar(html) {
@@ -954,16 +1065,52 @@
   }
 
   function muatKonfig() {
-    return panggil('config').then(function (r) {
-      if (r && r.ok) {
-        konfig = r; simpan('konfig', r);
-        if (sesi) { sesi.akses = r.akses; simpan('sesi', sesi); }
-        if (r.pengaturan && r.pengaturan.namaAplikasi) simpan('namaApp', r.pengaturan.namaAplikasi);
-        terapkanTampilan();
-        perbaruiLogo(r.logoTanda || '');
-      }
-      return r;
+    return panggil('config').then(terimaKonfig);
+  }
+  function terimaKonfig(r) {
+    if (r && r.ok) {
+      konfig = r; simpan('konfig', r);
+      if (sesi) { sesi.akses = r.akses; simpan('sesi', sesi); }
+      if (r.pengaturan && r.pengaturan.namaAplikasi) simpan('namaApp', r.pengaturan.namaAplikasi);
+      terapkanTampilan();
+      perbaruiLogo(r.logoTanda || '');
+    }
+    return r;
+  }
+
+  // Beberapa data sekaligus dalam satu permintaan (API 3.19: aksi "banyak"), supaya jeda Google hanya sekali:
+  // saat aplikasi dibuka (config + ringkasan + uang) dan di Beranda (ringkasan + uang). Data yang baru saja dimuat
+  // (kurang dari 1 menit) atau sedang dimuat tidak diminta lagi. Apps Script lama: dimuat satu per satu seperti dulu.
+  function bisaBanyak() { return !!(konfig && konfig.fitur && konfig.fitur.banyak); }
+  function muatSekaligus(opsi) {
+    opsi = opsi || {};
+    var mauK = !!opsi.konfig;
+    var mauR = !!opsi.ringkasan && admin() && !ringkasanJalan && !(ambil('ringkasan', null) && Date.now() - ringkasanWaktu < 60000);
+    var mauU = !!opsi.uang && dukungDompet() && !uangJalan && !(ambil('uang', null) && Date.now() - uangWaktu < 60000);
+    if (!bisaBanyak() || (mauK ? 0 : 1) + (mauR ? 1 : 0) + (mauU ? 1 : 0) < 2) {
+      var pk = mauK ? muatKonfig() : null;
+      if (mauR) muatRingkasan().catch(function () {});
+      if (mauU) muatUang().catch(function () {});
+      return pk || Promise.resolve(null);
+    }
+    var minta = [];
+    if (mauK) minta.push({aksi: 'config'});
+    if (mauR) minta.push({aksi: 'ringkasan'});
+    if (mauU) minta.push({aksi: 'uang'});
+    var p = panggil('banyak', {minta: minta}).then(function (r) {
+      if (!r || !r.ok || !Array.isArray(r.hasil)) throw new Error((r && r.galat) || 'Gagal memuat.');
+      return r.hasil;
     });
+    var ke = function (aksi) { return minta.map(function (m) { return m.aksi; }).indexOf(aksi); };
+    if (mauR) {
+      ringkasanJalan = p.then(function (h) { return terimaRingkasan(h[ke('ringkasan')]); });
+      ringkasanJalan.then(function () { ringkasanJalan = null; }, function () { ringkasanJalan = null; });
+    }
+    if (mauU) {
+      uangJalan = p.then(function (h) { return terimaUang(h[ke('uang')]); });
+      uangJalan.then(function () { uangJalan = null; }, function () { uangJalan = null; });
+    }
+    return mauK ? p.then(function (h) { return terimaKonfig(h[ke('config')]); }) : p.then(function () { return null; });
   }
 
   // Logo diunggah pemilik dari aplikasi; disimpan di HP dan hanya diambil ulang kalau berubah.
@@ -1050,6 +1197,7 @@
       (tombol ? '<div class="grid-catatan k' + kolom + '">' + tombol + '</div>' : '<div class="kosong">Akun ini belum diberi akses ke catatan mana pun.</div>') +
       '</section></div>';
     kerangka(namaApp(), 'Masuk sebagai ' + (akses().nama || ''), isi, {aktif: 'beranda'});
+    muatSekaligus({ringkasan: adaRingkas, uang: adaUang});
     if (adaUang) {
       var gambarUang = function (galat) { var el = document.getElementById('kotak-uang'); if (el) el.innerHTML = htmlUang(ambil('uang', null), false, galat); };
       pasangAksiUang(document.getElementById('kotak-uang'), function () { gambarUang(); });
@@ -1959,6 +2107,7 @@
       '<b class="stok-angka' + (st.kg < 0 ? ' minus' : '') + '">' + esc(ang(st.kg)) + ' kg</b></div>' +
       '<button class="tautan" data-ke="#/ringkasan">Rincian ›</button></div>' +
       '<p class="sub">' + esc(rincianStok(st).join(' · ')) + '</p>' +
+      (st.menunggu || tungguKelompok('stok') ? '<div class="label-tunggu">' + ikon('awan') + 'Perubahan stok belum terkirim: angka ini perkiraan.</div>' : '') +
       (awas ? '<div class="pratinjau awas">' + esc(awas) + '</div>' : '') + '</div>';
   }
   function htmlStok(st) {
@@ -1972,17 +2121,18 @@
       var atur = x.jenis === 'Kurangi' || x.jenis === 'Tambah';
       var sel = atur ? (x.alasan || (x.jenis === 'Kurangi' ? 'dikurangi' : 'ditambah')) :
         (x.selisih === null || x.selisih === undefined ? '' : (x.selisih > 0 ? '+' : '') + ang(x.selisih) + ' kg dari catatan');
-      var bisa = !!x.baris && admin();
+      var bisa = !!x.baris && admin() && !x.menunggu && !tungguKelompok('stok');
       var jenisTeks = x.jenis === 'Kurangi' ? 'Dikurangi' : x.jenis === 'Tambah' ? 'Ditambah' : 'Ditimbang';
       return '<div class="baris-angka' + (bisa ? ' timbang-ketuk" data-timbang="' + i + '" role="button" tabindex="0" aria-label="Ubah ' + esc(jenisTeks.toLowerCase() + ' ' + tglIndo(x.tgl)) : '') + '">' +
         '<span>' + esc(tglIndo(x.tgl)) + ' · ' + esc(jenisTeks) + (bisa ? ' <i class="ubah-kecil">' + ikon('pensil') + '</i>' : '') +
-        '<small>' + esc([x.oleh, x.ket].filter(function (y) { return y; }).join(' · ')) + '</small></span>' +
+        '<small>' + esc([x.oleh, x.ket, x.menunggu ? 'belum terkirim' : ''].filter(function (y) { return y; }).join(' · ')) + '</small></span>' +
         '<b' + (x.jenis === 'Kurangi' ? ' class="merah"' : '') + '>' + esc(atur ? (x.jenis === 'Kurangi' ? '−' : '+') + ang(x.jumlah) + ' kg' : ang(x.kg) + ' kg') +
         '<small class="' + (!atur && x.selisih < 0 ? 'merah' : '') + '">' + esc(sel) + '</small></b></div>';
     }).join('');
     return '<div class="kartu kartu-stok"><h2>Stok minyak</h2>' +
       '<div class="stok-atas"><b class="stok-angka' + (st.kg < 0 ? ' minus' : '') + '">' + esc(ang(st.kg)) + ' kg</b></div>' +
       '<div class="rincian-stok">' + rincianStok(st).map(function (x) { return '<div>' + esc(x) + '</div>'; }).join('') + '</div>' +
+      (st.menunggu || tungguKelompok('stok') ? '<div class="label-tunggu">' + ikon('awan') + 'Ada perubahan stok belum terkirim: angka ini perkiraan.</div>' : '') +
       (akhir.length ? '<p class="sub">' + esc(akhir.join(' · ')) + '</p>' : '') +
       (awas ? '<div class="pratinjau awas">' + esc(awas) + '</div>' : '') +
       '<button class="tombol utama penuh" id="catat-timbang" style="margin-top:12px">' + ikon('pensil') + 'Atur stok</button>' +
@@ -2052,16 +2202,14 @@
     form.addEventListener('change', segarkan);
     form.addEventListener('input', segarkan);
     segarkan();
-    var beres = function (r) {
+    // Langsung tertutup dan stok di HP berubah (perkiraan); dikirim di belakang lewat antrian.
+    var kirimStok = function (aksi, data, ubahLokal, pesan, ringkas) {
       var rk = ambil('ringkasan', null);
-      if (rk) { rk.stok = r.stok; simpan('ringkasan', rk); }
+      if (rk && rk.stok) { try { ubahLokal(rk.stok); } catch (e) { /* perkiraan saja */ } rk.stok.menunggu = true; simpan('ringkasan', rk); }
+      antriAksi(aksi, data, {label: data.hapus ? 'Hapus atur stok' : (lama ? 'Ubah atur stok' : 'Atur stok'), kelompok: 'stok', ringkas: ringkas});
+      div.remove();
+      toast(pesan + (navigator.onLine ? '' : ' Dikirim saat ada sinyal.'), 6000);
       selesai();
-    };
-    var gagal = function (a, label) {
-      return function (e) {
-        a.disabled = false; a.textContent = label;
-        toast(e.jaringan ? 'Perlu sinyal untuk menyimpan.' : e.message, 5000);
-      };
     };
     div.addEventListener('click', function (ev) {
       var a = ev.target.closest('[data-aksi]');
@@ -2070,14 +2218,9 @@
       if (a.dataset.aksi === 'hapus') {
         var ringkas = jenisLama === 'Timbang' ? ang(lama.kg) + ' kg' : (jenisLama === 'Kurangi' ? '−' : '+') + ang(lama.jumlah) + ' kg';
         tanyaHapus(jenisLama === 'Timbang' ? 'Hasil timbang' : 'Atur stok', tglIndo(lama.tgl) + ' · ' + ringkas, function () {
-          a.disabled = true;
-          panggil('stokUbah', {hapus: true, baris: lama.baris, w: lama.w, tanggalLama: lama.tgl}).then(function (r) {
-            a.disabled = false;
-            if (!r.ok) { toast(r.galat || 'Gagal menghapus.', 6000); return; }
-            div.remove();
-            toast('Dihapus. Isinya tetap ada di tab Log Aplikasi.', 5000);
-            beres(r);
-          }, gagal(a, 'Hapus catatan ini'));
+          kirimStok('stokUbah', {hapus: true, baris: lama.baris, w: lama.w, tanggalLama: lama.tgl}, function (st) {
+            st.riwayat = (st.riwayat || []).filter(function (x) { return !(x.baris === lama.baris && x.w === lama.w); });
+          }, 'Dihapus. Stok dihitung ulang setelah terkirim.', tglIndo(lama.tgl) + ' · ' + ringkas);
         });
         return;
       }
@@ -2094,45 +2237,57 @@
       }
       tandaiSalah(h.salah, form);
       if (h.salah.length) return;
-      a.disabled = true; a.textContent = 'Menyimpan…';
       var data = {jenis: c, tanggal: h.nilai['Tanggal'], keterangan: h.nilai['Keterangan'] || ''};
       if (c === 'Timbang') data.kg = h.nilai['Stok ditimbang (kg)'];
       else { data.jumlah = jumlah; data.alasan = h.nilai[c === 'Kurangi' ? 'Alasan dikurangi' : 'Alasan ditambah'] || ''; }
       if (lama) { data.baris = lama.baris; data.w = lama.w; data.tanggalLama = lama.tgl; }
-      panggil(lama ? 'stokUbah' : 'stokCatat', data).then(function (r) {
-        a.disabled = false; a.textContent = labelSimpan;
-        if (!r.ok) { toast(r.galat || 'Gagal menyimpan.', 6000); return; }
-        div.remove();
-        if (c === 'Timbang') {
-          var sel = r.selisih;
-          toast(sel === 0 ? 'Tersimpan. Cocok dengan catatan.' : 'Tersimpan. ' + (sel > 0 ? 'Lebih ' : 'Kurang ') + ang(Math.abs(sel)) + ' kg dari catatan (' + ang(r.catatan) + ' kg).', 6000);
-        } else {
-          toast('Stok ' + (c === 'Kurangi' ? 'dikurangi ' : 'ditambah ') + ang(jumlah) + ' kg. Stok sekarang ' + ang(r.stok.kg) + ' kg.', 6000);
-        }
-        beres(r);
-      }, function (e) {
-        a.disabled = false; a.textContent = labelSimpan;
-        toast(e.jaringan ? 'Perlu sinyal untuk menyimpan.' : e.message, 5000);
-      });
+      // Stok baru bisa diperkirakan di HP hanya untuk catatan baru hari ini (tanggal lain dihitung server).
+      var kini = !lama && stokKini !== null && data.tanggal === hariIni();
+      var jadi = !kini ? null : Math.round((c === 'Kurangi' ? stokKini - jumlah : c === 'Tambah' ? stokKini + jumlah : data.kg) * 100) / 100;
+      var entri = {tgl: data.tanggal, jenis: c, kg: c === 'Timbang' ? data.kg : jadi, jumlah: c === 'Timbang' ? null : jumlah, alasan: data.alasan || '',
+        selisih: c === 'Timbang' && kini ? Math.round((data.kg - stokKini) * 100) / 100 : null, ket: data.keterangan, oleh: akses().nama || '', menunggu: true};
+      var pesan;
+      if (c === 'Timbang') {
+        pesan = !kini ? 'Tersimpan.' : entri.selisih === 0 ? 'Tersimpan. Cocok dengan catatan.' :
+          'Tersimpan. ' + (entri.selisih > 0 ? 'Lebih ' : 'Kurang ') + ang(Math.abs(entri.selisih)) + ' kg dari catatan (' + ang(stokKini) + ' kg).';
+      } else {
+        pesan = 'Stok ' + (c === 'Kurangi' ? 'dikurangi ' : 'ditambah ') + ang(jumlah) + ' kg.' + (kini ? ' Stok sekarang ' + ang(jadi) + ' kg.' : '');
+      }
+      kirimStok(lama ? 'stokUbah' : 'stokCatat', data, function (st) {
+        if (kini) st.kg = jadi;
+        var daftar = (st.riwayat || []).filter(function (x) { return !(lama && x.baris === lama.baris && x.w === lama.w); });
+        st.riwayat = [entri].concat(daftar).slice(0, 8);
+      }, pesan, tglIndo(data.tanggal) + ' · ' + (c === 'Timbang' ? 'ditimbang ' + ang(data.kg) + ' kg' : (c === 'Kurangi' ? '−' : '+') + ang(jumlah) + ' kg'));
     });
   }
 
   // ------------------------------------------------------------ uang usaha & uang pribadi (3.18, hanya pemilik)
   // Saldo dihitung di API: hitungan uang terakhir + semua uang masuk/keluar yang dicatat sesudahnya
   // (Kas sesuai pilihan uang usaha/pribadi, ambil bahan, penjualan yang sudah dibayar, bayar upah, pindah uang).
-  var uangJalan = null;
+  var uangJalan = null, uangWaktu = 0;
   function muatUang(paksa) {
     if (!dukungDompet()) return Promise.reject(new Error('Uang usaha & pribadi hanya untuk pemilik.'));
     if (!paksa && uangJalan) return uangJalan;
+    // Baru dimuat (kurang dari 1 menit) dan tidak ada perubahan sejak itu: tidak perlu bertanya ke Google lagi.
+    var lama = ambil('uang', null);
+    if (!paksa && lama && !lama.menunggu && Date.now() - uangWaktu < 60000) return Promise.resolve({u: lama, sama: true});
     var p = panggil('uang', paksa ? {segar: true} : {}).then(function (r) {
       if (!r || !r.ok) throw new Error(/tidak dikenal/i.test((r && r.galat) || '') ? PESAN_API_LAMA.replace(', lalu ketuk Kirim ulang.', '.') : ((r && r.galat) || 'Gagal memuat uang.'));
-      var lama = ambil('uang', null);
-      simpan('uang', r.uang);
-      return {u: r.uang, sama: !!lama && JSON.stringify(lama) === JSON.stringify(r.uang)};
+      return terimaUang(r.uang);
     });
     uangJalan = p;
     p.then(function () { uangJalan = null; }, function () { uangJalan = null; });
     return p;
+  }
+  // Data uang dari server. Kalau masih ada perubahan uang di antrian, perkiraan di HP dipertahankan.
+  function terimaUang(u) {
+    if (u && u.ok === false) throw new Error(u.galat || 'Gagal memuat uang.');
+    if (u && u.uang && u.ok) u = u.uang;
+    var lama = ambil('uang', null);
+    if (tungguKelompok('uang') && lama) return {u: lama, sama: true};
+    simpan('uang', u);
+    uangWaktu = Date.now();
+    return {u: u, sama: !!lama && JSON.stringify(lama) === JSON.stringify(u)};
   }
   function hariLalu(iso) { var n = -selisihHari(iso); return n <= 0 ? 'hari ini' : n === 1 ? 'kemarin' : n + ' hari lalu'; }
 
@@ -2156,6 +2311,7 @@
         (minusP ? bRinci('Uang usaha terpakai untuk pribadi', '− ' + rp(-u.pribadi)) : '') +
         bRinci('Uang usaha bebas dipakai', rp(u.bebas), '', 'total') + '</div>' : '') +
       '<p class="sub">Dihitung ' + esc(tglIndo(u.dasar.tgl)) + ' (' + esc(hariLalu(u.dasar.tgl)) + '). Semua uang menurut catatan: ' + esc(rp(u.total)) + '.</p>' +
+      (u.menunggu || tungguKelompok('uang') ? '<div class="label-tunggu">' + ikon('awan') + 'Ada perubahan belum terkirim: angka ini perkiraan.</div>' : '') +
       (lama >= 7 ? '<div class="pratinjau awas">Sudah ' + lama + ' hari belum dihitung. Hitung uang lagi supaya angkanya tetap cocok.</div>' : '') +
       '<div class="baris-tombol tombol-uang"><button class="tombol kedua" data-ke="#/isi/kas/pindah">Pindah uang</button>' +
       '<button class="tombol kedua" data-uang="hitung">Hitung uang</button>' +
@@ -2194,20 +2350,24 @@
       }
     }
     var daftar = function (judul, isi, ket) { return isi ? '<section class="kartu kartu-uang"><h2>' + judul + '</h2><div class="daftar-baris">' + isi + '</div>' + (ket ? '<p class="catatan">' + ket + '</p>' : '') + '</section>' : ''; };
-    var ketuk = function (atr, i, kiri, kecil, kanan, bawah) {
+    var ketuk = function (atr, i, kiri, kecil, kanan, bawah, menunggu) {
+      if (menunggu) {
+        return '<div class="baris-angka menunggu"><span>' + esc(kiri) + '<small>' + esc(kecil ? kecil + ' · ' : '') + 'belum terkirim</small></span><b>' + esc(kanan) +
+          (bawah ? '<small>' + esc(bawah) + '</small>' : '') + '</b></div>';
+      }
       return '<div class="baris-angka timbang-ketuk" ' + atr + '="' + i + '" role="button" tabindex="0"><span>' + esc(kiri) + ' <i class="ubah-kecil">' + ikon('pensil') + '</i>' +
         '<small>' + esc(kecil) + '</small></span><b>' + esc(kanan) + (bawah ? '<small>' + esc(bawah) + '</small>' : '') + '</b></div>';
     };
     html += daftar('Hitung uang', (u.hitung || []).map(function (h, i) {
       var sel = h.selisih === null || h.selisih === undefined ? 'patokan awal' : h.selisih === 0 ? 'cocok dengan catatan' : (h.selisih > 0 ? 'lebih ' : 'kurang ') + rp(Math.abs(h.selisih));
       return ketuk('data-hitung', i, tglIndo(h.tgl) + ' · ' + (h.cara === 'Jadi satu' ? 'jadi satu' : 'terpisah'), [h.oleh, h.ket].filter(function (x) { return x; }).join(' · '),
-        rp(h.usaha + h.pribadi), sel);
+        rp(h.usaha + h.pribadi), sel, h.menunggu);
     }).join(''), 'Ketuk untuk mengubah atau menghapus.');
     html += daftar('Pindah uang', (u.pindah || []).map(function (p, i) {
       return ketuk('data-pindah', i, tglIndo(p.tgl) + ' · ' + teksDompet(p.dari + ' → ' + p.ke), [p.oleh, p.ket].filter(function (x) { return x; }).join(' · '), rp(p.jumlah));
     }).join(''), 'Ketuk untuk mengubah. Hapus lewat Riwayat › Kas.');
     html += daftar('Bayar upah', (u.bayarUpah || []).map(function (b, i) {
-      return ketuk('data-bayar', i, tglIndo(b.tgl), [b.oleh, b.ket].filter(function (x) { return x; }).join(' · '), rp(b.jumlah));
+      return ketuk('data-bayar', i, tglIndo(b.tgl), [b.oleh, b.ket].filter(function (x) { return x; }).join(' · '), rp(b.jumlah), '', b.menunggu);
     }).join(''), '');
     return html;
   }
@@ -2250,6 +2410,8 @@
       });
     };
     document.getElementById('tombol-muat').addEventListener('click', function () { toast('Menghitung ulang…', 1500); muat(true); });
+    // Setelah antrian terkirim: data uang terbaru biasanya sudah ikut datang, cukup digambar ulang.
+    segarkanLayar = function () { if (Date.now() - uangWaktu < 5000) gambar(); else muat(false); };
     muat(false);
   }
 
@@ -2328,12 +2490,12 @@
     };
     pasangFormDinamis(form, segarkan);
     segarkan();
-    var gagal = function (a, label) {
-      return function (e) { a.disabled = false; a.textContent = label; toast(e.jaringan ? 'Perlu sinyal untuk menyimpan.' : e.message, 5000); };
-    };
-    var beres = function (r, pesan) {
-      if (r.uang) simpan('uang', r.uang);
-      div.remove(); toast(pesan, 6000); ringkasanBasi();
+    // Langsung tertutup dan angkanya berubah di HP; dikirim di belakang lewat antrian.
+    var kirimUang = function (data, perkiraan, pesan, ringkas) {
+      var uu = ambil('uang', null);
+      if (uu) { try { perkiraan(uu); } catch (e) { uu.menunggu = true; } simpan('uang', uu); }
+      antriAksi('uangHitung', data, {label: data.hapus ? 'Hapus hitung uang' : (lama ? 'Ubah hitung uang' : 'Hitung uang'), ringkas: ringkas, kelompok: 'uang'});
+      div.remove(); toast(pesan + (navigator.onLine ? '' : ' Dikirim saat ada sinyal.'), 6000);
       if (selesai) selesai();
     };
     div.addEventListener('click', function (ev) {
@@ -2342,12 +2504,11 @@
       if (a.dataset.aksi === 'batal') { div.remove(); return; }
       if (a.dataset.aksi === 'hapus') {
         tanyaHapus('Hitung uang', tglIndo(lama.tgl) + ' · ' + rp(lama.usaha + lama.pribadi), function () {
-          a.disabled = true;
-          panggil('uangHitung', {id: lama.id, hapus: true}).then(function (r) {
-            a.disabled = false;
-            if (!r.ok) { toast(r.galat || 'Gagal menghapus.', 6000); return; }
-            beres(r, 'Dihapus. Saldo kembali memakai hitungan sebelumnya.');
-          }, gagal(a, 'Hapus hitungan ini'));
+          kirimUang({id: lama.id, hapus: true}, function (uu) {
+            uu.hitung = (uu.hitung || []).filter(function (x) { return x.id !== lama.id; });
+            // Patokan saldo dihapus: saldo baru dihitung server dari hitungan sebelumnya.
+            if (uu.dasar && uu.dasar.id === lama.id) uu.menunggu = true;
+          }, 'Dihapus. Saldo dihitung ulang setelah terkirim.', tglIndo(lama.tgl) + ' · ' + rp(lama.usaha + lama.pribadi));
         });
         return;
       }
@@ -2359,15 +2520,54 @@
       if (lama) data.id = lama.id; else data.tanggal = h.nilai['Tanggal'];
       if (c === 'Jadi satu') data.total = h.nilai['Total uang (Rp)'];
       else { data.usaha = h.nilai['Uang usaha (Rp)']; data.pribadi = h.nilai['Uang pribadi (Rp)']; }
-      a.disabled = true; a.textContent = 'Menyimpan…';
-      panggil('uangHitung', data).then(function (r) {
-        a.disabled = false; a.textContent = labelSimpan;
-        if (!r.ok) { toast(r.galat || 'Gagal menyimpan.', 6000); return; }
-        var s = r.selisih;
-        beres(r, s === null || s === undefined ? 'Tersimpan. Ini jadi patokan saldo.' : s === 0 ? 'Tersimpan. Cocok dengan catatan.' :
-          'Tersimpan. Uang yang ada ' + (s > 0 ? 'lebih ' : 'kurang ') + rp(Math.abs(s)) + ' dari catatan. Saldo sekarang mengikuti hitungan ini.');
-      }, gagal(a, labelSimpan));
+      // Uang usaha & pribadi hasil hitungan ini (jadi satu: uang pribadi = catatan, sisanya usaha).
+      var pribadiC = catatan ? catatan.pribadi : 0;
+      var usahaB = c === 'Jadi satu' ? data.total - pribadiC : data.usaha, pribadiB = c === 'Jadi satu' ? pribadiC : data.pribadi;
+      var sel = catatan ? usahaB + pribadiB - catatan.usaha - catatan.pribadi : null;
+      var entri = {id: lama ? lama.id : 'baru', tgl: lama ? lama.tgl : data.tanggal, cara: c, usaha: usahaB, pribadi: pribadiB, total: c === 'Jadi satu' ? data.total : null,
+        upah: data.upah, usahaCatatan: catatan ? catatan.usaha : null, pribadiCatatan: catatan ? catatan.pribadi : null, selisih: sel, ket: data.keterangan,
+        oleh: lama ? lama.oleh : (akses().nama || ''), menunggu: true};
+      kirimUang(data, function (uu) {
+        if (!lama) {
+          // Hitungan baru jadi patokan: saldo = angka yang dihitung, belum ada catatan sesudahnya.
+          uu.ada = true; uu.dasar = entri; uu.usaha = usahaB; uu.pribadi = pribadiB; uu.upahUtang = data.upah;
+          uu.rinci = {Usaha: {}, Pribadi: {}}; uu.catatan = []; uu.upah = {awal: data.upah, dikerjakan: 0, dibayar: 0};
+          uu.hitung = [entri].concat(uu.hitung || []);
+        } else {
+          if (uu.dasar && uu.dasar.id === lama.id) {
+            // Patokan diubah: semua catatan sesudahnya tetap, jadi saldo bergeser sebesar perubahan hitungannya.
+            uu.usaha += usahaB - lama.usaha; uu.pribadi += pribadiB - lama.pribadi; uu.upahUtang += data.upah - (lama.upah || 0);
+            uu.dasar = entri;
+          }
+          uu.hitung = (uu.hitung || []).map(function (x) { return x.id === lama.id ? entri : x; });
+        }
+        hitungBebasUang(uu);
+      }, sel === null ? 'Tersimpan. Ini jadi patokan saldo.' : sel === 0 ? 'Tersimpan. Cocok dengan catatan.' :
+        'Tersimpan. Uang yang ada ' + (sel > 0 ? 'lebih ' : 'kurang ') + rp(Math.abs(sel)) + ' dari catatan. Saldo sekarang mengikuti hitungan ini.',
+        tglIndo(entri.tgl) + ' · usaha ' + rp(usahaB) + ' · pribadi ' + rp(pribadiB));
     });
+  }
+  // Perkiraan uang usaha/pribadi setelah satu catatan Kas baru (uang keluar/masuk atau pindah uang).
+  function perkiraanUangKas(kirimF) {
+    var uu = ambil('uang', null), n = kirimF.nilai, j = Number(n['Jumlah (Rp)']) || 0;
+    if (!uu || !uu.ada || !uu.dasar || !(j > 0) || String(n['Tanggal'] || '') < uu.dasar.tgl) return false;
+    if (kirimF.jenis === 'pindah') {
+      var dari = n['Dari'] === 'Pribadi' ? 'pribadi' : 'usaha';
+      uu[dari] -= j; uu[dari === 'usaha' ? 'pribadi' : 'usaha'] += j;
+    } else {
+      var k = cariInduk('Kategori Kas', 'Kategori', n['Kategori']);
+      var masuk = !!k && k.nilai['Arah'] === 'Masuk';
+      var d = n['Dompet'] === 'Pribadi' ? 'pribadi' : n['Dompet'] === 'Usaha' ? 'usaha' : (k && /pribadi/i.test(k.nilai['Kelompok'] || '') ? 'pribadi' : 'usaha');
+      uu[d] += masuk ? j : -j;
+    }
+    hitungBebasUang(uu);
+    simpan('uang', uu);
+    return true;
+  }
+  function hitungBebasUang(u) {
+    if (!u.ada) return;
+    u.total = u.usaha + u.pribadi;
+    u.bebas = u.usaha + Math.min(0, u.pribadi) - Math.max(0, u.upahUtang || 0);
   }
 
   // Bayar upah karyawan: mengurangi uang usaha dan upah yang belum dibayar.
@@ -2390,17 +2590,31 @@
       var pet = q(form, '#g1_pet'), v = angkaBulat((q(form, '[name=g1]') || {}).value);
       if (pet) pet.textContent = v > 0 ? rp(v) : '';
     });
-    var beres = function (r, pesan) { if (r.uang) simpan('uang', r.uang); div.remove(); toast(pesan, 5000); if (selesai) selesai(); };
+    // Langsung tertutup dan angkanya berubah di HP; dikirim di belakang lewat antrian.
+    // Perkiraan: bayar upah sesudah hitungan terakhir mengurangi uang usaha dan upah yang belum dibayar.
+    var kirimBayar = function (data, baru, pesan) {
+      var uu = ambil('uang', null);
+      if (uu) {
+        var ikut = function (x) { return !!x && uu.ada && uu.dasar && x.tgl >= uu.dasar.tgl; };
+        var beda = (ikut(baru) ? baru.jumlah : 0) - (ikut(lama) ? lama.jumlah : 0);
+        if (uu.ada) { uu.usaha -= beda; uu.upahUtang = (uu.upahUtang || 0) - beda; hitungBebasUang(uu); }
+        var daftar = (uu.bayarUpah || []).filter(function (x) { return !lama || x.id !== lama.id; });
+        if (baru) daftar.unshift({id: lama ? lama.id : 'baru', tgl: baru.tgl, jumlah: baru.jumlah, ket: baru.ket, oleh: lama ? lama.oleh : (akses().nama || ''), menunggu: true});
+        uu.bayarUpah = daftar;
+        simpan('uang', uu);
+      }
+      antriAksi('uangBayarUpah', data, {label: data.hapus ? 'Hapus bayar upah' : (lama ? 'Ubah bayar upah' : 'Bayar upah'), kelompok: 'uang',
+        ringkas: (baru ? tglIndo(baru.tgl) + ' · ' + rp(baru.jumlah) : tglIndo(lama.tgl) + ' · ' + rp(lama.jumlah))});
+      div.remove(); toast(pesan + (navigator.onLine ? '' : ' Dikirim saat ada sinyal.'), 5000);
+      if (selesai) selesai();
+    };
     div.addEventListener('click', function (ev) {
       var a = ev.target.closest('[data-aksi]');
       if (!a) return;
       if (a.dataset.aksi === 'batal') { div.remove(); return; }
       if (a.dataset.aksi === 'hapus') {
         tanyaHapus('Bayar upah', tglIndo(lama.tgl) + ' · ' + rp(lama.jumlah), function () {
-          panggil('uangBayarUpah', {id: lama.id, hapus: true}).then(function (r) {
-            if (!r.ok) { toast(r.galat || 'Gagal menghapus.', 6000); return; }
-            beres(r, 'Dihapus.');
-          }, function (e) { toast(e.jaringan ? 'Perlu sinyal untuk menghapus.' : e.message, 5000); });
+          kirimBayar({id: lama.id, hapus: true}, null, 'Dihapus.');
         });
         return;
       }
@@ -2410,12 +2624,7 @@
       if (h.salah.length) return;
       var data = {tanggal: h.nilai['Tanggal'], jumlah: h.nilai['Jumlah (Rp)'], keterangan: h.nilai['Keterangan'] || ''};
       if (lama) data.id = lama.id;
-      a.disabled = true; a.textContent = 'Menyimpan…';
-      panggil('uangBayarUpah', data).then(function (r) {
-        a.disabled = false; a.textContent = labelSimpan;
-        if (!r.ok) { toast(r.galat || 'Gagal menyimpan.', 6000); return; }
-        beres(r, 'Tersimpan. Uang usaha berkurang ' + rp(data.jumlah) + '.');
-      }, function (e) { a.disabled = false; a.textContent = labelSimpan; toast(e.jaringan ? 'Perlu sinyal untuk menyimpan.' : e.message, 5000); });
+      kirimBayar(data, {tgl: data.tanggal, jumlah: data.jumlah, ket: data.keterangan}, 'Tersimpan. Uang usaha berkurang ' + rp(data.jumlah) + '.');
     });
   }
 
@@ -2423,29 +2632,32 @@
   // kurang dari 1 menit lalu cukup pakai yang tersimpan. paksa = hitung ulang di server (tombol muat ulang).
   // Hasil {r, sama}: sama = true kalau isinya tidak berubah, jadi layar tidak perlu digambar ulang.
   var ringkasanJalan = null, ringkasanWaktu = 0;
-  function ringkasanBasi() { ringkasanWaktu = 0; }
+  function ringkasanBasi() { ringkasanWaktu = 0; uangWaktu = 0; }
   function segarkanRingkasanBeranda() {
     ringkasanBasi();
     if (document.getElementById('kotak-uang') && dukungDompet()) {
-      muatUang().then(function (h) { var k = document.getElementById('kotak-uang'); if (k && !h.sama) k.innerHTML = htmlUang(h.u); }, function () {});
+      muatUang().then(function (h) { var k = document.getElementById('kotak-uang'); if (k && (!h.sama || adaTandaTunggu(k))) k.innerHTML = htmlUang(h.u); }, function () {});
     }
     var el = document.getElementById('kotak-ringkas');
     if (!el || !admin()) return;
-    muatRingkasan().then(function (h) { var k = document.getElementById('kotak-ringkas'); if (k && !h.sama) k.innerHTML = htmlRingkasMini(h.r); }, function () {});
+    muatRingkasan().then(function (h) { var k = document.getElementById('kotak-ringkas'); if (k && (!h.sama || adaTandaTunggu(k))) k.innerHTML = htmlRingkasMini(h.r); }, function () {});
+  }
+  function terimaRingkasan(r) {
+    if (!r || !r.ok) throw new Error((r && r.galat) || 'Gagal memuat ringkasan.');
+    delete r.dariCache;
+    var sekarang = ambil('ringkasan', null);
+    // Stok yang baru diatur dan belum terkirim tetap memakai perkiraan di HP.
+    if (sekarang && sekarang.stok && tungguKelompok('stok')) r.stok = sekarang.stok;
+    var sama = !!sekarang && JSON.stringify(sekarang) === JSON.stringify(r);
+    simpan('ringkasan', r);
+    ringkasanWaktu = Date.now();
+    return {r: r, sama: sama};
   }
   function muatRingkasan(paksa) {
     var lama = ambil('ringkasan', null);
     if (!paksa && ringkasanJalan) return ringkasanJalan;
     if (!paksa && lama && Date.now() - ringkasanWaktu < 60000) return Promise.resolve({r: lama, sama: true});
-    var p = panggil('ringkasan', paksa ? {segar: true} : {}).then(function (r) {
-      if (!r || !r.ok) throw new Error((r && r.galat) || 'Gagal memuat ringkasan.');
-      delete r.dariCache;
-      var sekarang = ambil('ringkasan', null);
-      var sama = !!sekarang && JSON.stringify(sekarang) === JSON.stringify(r);
-      simpan('ringkasan', r);
-      ringkasanWaktu = Date.now();
-      return {r: r, sama: sama};
-    });
+    var p = panggil('ringkasan', paksa ? {segar: true} : {}).then(terimaRingkasan);
     ringkasanJalan = p;
     p.then(function () { ringkasanJalan = null; }, function () { ringkasanJalan = null; });
     return p;
@@ -2475,6 +2687,10 @@
       });
     };
     document.getElementById('tombol-muat').addEventListener('click', function () { toast('Menghitung ulang…', 4000); muat(true); });
+    segarkanLayar = function () {
+      var r = ambil('ringkasan', null), y = window.scrollY;
+      if (r && Date.now() - ringkasanWaktu < 5000) { isi.innerHTML = htmlRingkasan(r); window.scrollTo(0, y); } else muat(false);
+    };
     var bukaTimbang = function (ev) {
       var t = ev.target.closest('[data-timbang]');
       if (!t && !ev.target.closest('#catat-timbang')) return false;
@@ -3049,16 +3265,18 @@
         if (F.keKirim) nilaiUbah = kirimF.nilai;
         else bidang.forEach(function (b) { if (b.h && !b.k) nilaiUbah[b.h] = nilai[b.h] !== undefined ? nilai[b.h] : ''; });
         konfirmasi(tab, bidangKonfirmasi, nilai, null, function () {
-          tombolSimpan.disabled = true; tombolSimpan.textContent = 'Menyimpan…';
-          panggil('ubah', {tab: tab, id: ubah.id, nilai: nilaiUbah}).then(function (r) {
-            if (r && r.ok) { sedangDiubah = null; ringkasanBasi(); toast('Catatan sudah diperbarui di Google Sheet.'); location.hash = kembali; return; }
-            tombolSimpan.disabled = false; tombolSimpan.textContent = 'Simpan perubahan';
-            toast((r && r.galat) || 'Gagal menyimpan perubahan.', 6000);
-            if (r && r.kode === 'BERUBAH') { sedangDiubah = null; location.hash = kembali; }
-          }, function (e) {
-            tombolSimpan.disabled = false; tombolSimpan.textContent = 'Simpan perubahan';
-            toast(e.jaringan ? 'Perlu sinyal untuk mengubah catatan. Coba lagi nanti.' : e.message, 6000);
-          });
+          // Riwayat di HP langsung memakai isian baru; perubahannya dikirim di belakang lewat antrian.
+          var kr = 'terbaru.' + kunci, cr = ambil(kr, null);
+          if (cr && cr.data) {
+            cr.data.forEach(function (d) { if (d.id === ubah.id) { gabungUbah(d.nilai, nilaiUbah); d.menunggu = true; } });
+            simpan(kr, cr);
+          }
+          var tglU = nilaiUbah['Tanggal'] || ubah.nilai['Tanggal'] || '';
+          antriAksi('ubah', {tab: tab, id: ubah.id, nilai: nilaiUbah}, {label: 'Ubah ' + labelTab(tab), kelompok: 'riwayat', tab: tab,
+            ringkas: (tglU ? tglIndo(tglU) + ' · ' : '') + ringkasUbah(nilaiUbah)});
+          sedangDiubah = null; ringkasanBasi();
+          toast(navigator.onLine ? 'Perubahan tersimpan. Sedang dikirim ke Google Sheet…' : 'Perubahan tersimpan di HP. Dikirim saat ada sinyal.');
+          location.hash = kembali;
         }, 'Benar, simpan perubahan', pratinjau);
         return;
       }
@@ -3068,6 +3286,8 @@
           var item = {id: idBaru(), tab: tab, nilai: kirimF.nilai, waktu: Date.now(), status: 'menunggu'};
           if (kirimF.jenis) item.jenis = kirimF.jenis;
           if (x.s) item.baris = x.s.baris;
+          // Kas (pemilik): uang usaha/pribadi di HP langsung ikut berubah sampai data dari server datang.
+          if (tab === 'Kas' && dukungDompet() && perkiraanUangKas(kirimF)) item.kelompok = 'uang';
           antrian.push(item);
           simpanAntrian();
           buang('draf.' + kunci);
@@ -3086,11 +3306,22 @@
     var kunciNama = tab === 'Absensi' ? 'Nama' : 'Alat suling';
     var nama = baris.map(function (r) { return r[kunciNama]; });
     var dobel = antrian.some(function (a) {
-      return a.tab === tab && a.nilai['Tanggal'] === nilai['Tanggal'] && (a.baris || []).some(function (r) { return nama.indexOf(r[kunciNama]) >= 0; });
+      return !a.aksi && a.tab === tab && a.nilai['Tanggal'] === nilai['Tanggal'] && (a.baris || []).some(function (r) { return nama.indexOf(r[kunciNama]) >= 0; });
     });
     if (!dobel) return true;
     return confirm(labelTab(tab) + ' tanggal ' + tglIndo(nilai['Tanggal']) + ' untuk ' + (tab === 'Absensi' ? 'orang' : 'alat') +
       ' yang sama sudah tersimpan di HP ini dan menunggu dikirim.\n\nTetap simpan?');
+  }
+
+  // Isian yang diubah dipasang di catatan Riwayat yang tersimpan di HP (perkiraan sampai terkirim).
+  function gabungUbah(v, n) {
+    Object.keys(n).forEach(function (h) { v[h] = n[h]; });
+    if (v['Jenis'] === 'Pindah uang' && n['Dari']) { v['Ke'] = n['Dari'] === 'Usaha' ? 'Pribadi' : 'Usaha'; v['Dompet'] = v['Dari'] + ' → ' + v['Ke']; }
+  }
+  function ringkasUbah(n) {
+    return Object.keys(n).filter(function (h) { return !/^Tanggal/.test(h) && n[h] !== '' && n[h] !== undefined; }).slice(0, 3).map(function (h) {
+      var v = n[h]; return Array.isArray(v) ? v.join(', ') : (/\(Rp\)$/.test(h) && typeof v === 'number' ? rp(v) : v);
+    }).join(' · ');
   }
 
   // Nilai dari Sheet menjadi isian formulir (untuk mode ubah).
@@ -3129,33 +3360,75 @@
     var pilih = '<div class="pilih-tab">' + tabBoleh.map(function (t) {
       return '<button data-ke="#/terbaru/' + FORM[t].kunci + '" class="' + (t === tab ? 'aktif' : '') + '">' + esc(labelTab(t)) + '</button>';
     }).join('') + '</div>';
-    var tunggu = antrian.filter(function (a) { return a.tab === tab; });
-    var htmlTunggu = tunggu.length ? '<div class="pratinjau awas">' + tunggu.length + ' catatan ' + esc(labelTab(tab)) + ' masih di HP, belum masuk Sheet.</div>' : '';
+    var htmlTunggu = function () {
+      var baru = antrian.filter(function (a) { return a.tab === tab && !a.aksi; }).length;
+      var ubahan = antrian.filter(function (a) { return a.tab === tab && a.aksi; }).length;
+      var bag = [];
+      if (baru) bag.push(baru + ' catatan ' + labelTab(tab));
+      if (ubahan) bag.push(ubahan + ' perubahan');
+      return bag.length ? '<div class="pratinjau awas" id="tunggu-riwayat">' + esc(bag.join(' dan ')) + ' masih di HP, belum masuk Sheet.</div>' : '';
+    };
     var cache = ambil('terbaru.' + k, null);
     var data = cache;
-    kerangka('Riwayat', 'Catatan terakhir di Google Sheet', pilih + htmlTunggu + '<div id="daftar-entri" class="kisi-entri">' +
+    kerangka('Riwayat', 'Catatan terakhir di Google Sheet', pilih + '<div id="kotak-tunggu">' + htmlTunggu() + '</div><div id="daftar-entri" class="kisi-entri">' +
       (cache ? htmlEntri(tab, cache) : '<div class="memuat">Memuat…</div>') + '</div>', {aktif: 'terbaru', muat: true});
     var pilihTab = document.querySelector('.pilih-tab .aktif');
     if (pilihTab && pilihTab.scrollIntoView) pilihTab.scrollIntoView({block: 'nearest', inline: 'center'});
+    // Jangkar gulir: catatan yang sedang terlihat tetap di tempatnya walau di atasnya ada yang berubah
+    // (pesan "belum terkirim" muncul/hilang, daftar diganti data dari server).
+    var cariEntri = function (id) {
+      var semua = document.querySelectorAll('#daftar-entri [data-id]');
+      for (var i = 0; i < semua.length; i++) if (semua[i].getAttribute('data-id') === id) return semua[i];
+      return null;
+    };
+    var jangkar = function () {
+      var semua = document.querySelectorAll('#daftar-entri [data-id]');
+      if (window.scrollY < 1) return null;   // di paling atas: biarkan di atas
+      for (var i = 0; i < semua.length; i++) {
+        var r = semua[i].getBoundingClientRect();
+        if (r.bottom > 0) return {id: semua[i].getAttribute('data-id'), atas: r.top};
+      }
+      return null;
+    };
+    var pasangJangkar = function (j) {
+      var el = j && cariEntri(j.id);
+      if (el) window.scrollBy(0, el.getBoundingClientRect().top - j.atas);
+      return !!el;
+    };
     // Kembali dari "Ubah" (disimpan atau batal): kembali ke posisi catatan tadi, bukan ke paling atas.
-    var yTujuan = null;
+    var yTujuan = null, jTujuan = null;
     if (posisiRiwayat && posisiRiwayat.k === k) {
       window.scrollTo(0, posisiRiwayat.y);
+      if (posisiRiwayat.id) { jTujuan = {id: posisiRiwayat.id, atas: posisiRiwayat.atas}; pasangJangkar(jTujuan); }
       if (!cache) yTujuan = posisiRiwayat.y;   // daftar belum ada: gulir setelah termuat
     }
     posisiRiwayat = null;
+    // Ubah/hapus yang belum terkirim: daftar dari server belum memuatnya, jadi yang di HP dipakai dulu.
+    var masihTunggu = function () { return antrian.some(function (a) { return a.aksi && a.tab === tab && a.status !== 'galat'; }); };
+    var gantiTunggu = function () {
+      var kt = document.getElementById('kotak-tunggu'), isi = htmlTunggu();
+      if (!kt || kt.innerHTML === isi) return;
+      var j = jTujuan || jangkar();
+      kt.innerHTML = isi;
+      pasangJangkar(j);
+    };
     var muat = function () {
+      gantiTunggu();
       panggil('terbaru', {tab: tab, n: n}).then(function (r) {
         if (!r.ok) throw new Error(r.galat || 'Gagal memuat.');
+        if (masihTunggu() && data && data.data && data.data.length >= n) return;
         data = r;
         simpan('terbaru.' + k, r);
         var el = document.getElementById('daftar-entri');
         if (el && location.hash.indexOf('#/terbaru') === 0) {
           // Posisi gulir dipertahankan: daftar diganti di tempat, tidak loncat ke atas.
           var y = yTujuan !== null ? yTujuan : window.scrollY;
-          yTujuan = null;
+          var j = jTujuan || jangkar();
+          yTujuan = null; jTujuan = null;
           el.innerHTML = htmlEntri(tab, r);
           window.scrollTo(0, y);
+          pasangJangkar(j);
+          gantiTunggu();
         }
       }).catch(function (e) {
         var el = document.getElementById('daftar-entri');
@@ -3193,7 +3466,8 @@
         var du = ambilData(tUbah);
         if (!du) return;
         sedangDiubah = {tab: tab, id: du.id, nilai: du.nilai};
-        posisiRiwayat = {k: k, y: window.scrollY};
+        var eu = cariEntri(du.id);
+        posisiRiwayat = {k: k, y: window.scrollY, id: du.id, atas: eu ? eu.getBoundingClientRect().top : 0};
         location.hash = '#/ubah/' + k;
         return;
       }
@@ -3202,20 +3476,26 @@
         if (!dh) return;
         var judul = tHapus.dataset.judul || '';
         tanyaHapus(labelTab(tab), judul, function () {
-          tHapus.disabled = true;
-          panggil('hapus', {tab: tab, id: dh.id}).then(function (r) {
-            if (r && r.ok) { toast('Catatan dihapus dari Google Sheet.'); ringkasanBasi(); muat(); return; }
-            toast((r && r.galat) || 'Gagal menghapus.', 6000); muat();
-          }, function (e) {
-            tHapus.disabled = false;
-            toast(e.jaringan ? 'Perlu sinyal untuk menghapus catatan.' : e.message, 6000);
-          });
+          // Langsung hilang dari daftar; penghapusan di Sheet dikirim di belakang lewat antrian.
+          var y = window.scrollY, j = jangkar();
+          if (j && j.id === dh.id) j = null;
+          data.data = data.data.filter(function (x) { return x.id !== dh.id; });
+          data.total = Math.max(0, (data.total || 1) - 1);
+          simpan('terbaru.' + k, data);
+          antriAksi('hapus', {tab: tab, id: dh.id}, {label: 'Hapus ' + labelTab(tab), ringkas: judul, kelompok: 'riwayat', tab: tab});
+          ringkasanBasi();
+          wadah.innerHTML = htmlEntri(tab, data);
+          window.scrollTo(0, y);
+          if (!pasangJangkar(j)) window.scrollTo(0, y);
+          gantiTunggu();
+          toast(navigator.onLine ? 'Dihapus. Sedang dikirim ke Google Sheet…' : 'Dihapus di HP. Dikirim ke Google Sheet saat ada sinyal.');
         });
         return;
       }
       var baris = ev.target.closest('[data-idx]');
       if (baris) { var d = ambilData(baris); if (d) tampilRincian(tab, data.kepala, d); }
     });
+    segarkanLayar = muat;
     muat();
   }
 
@@ -3274,17 +3554,18 @@
         var dariBon = POLA_TANDA_BON.test(String(ket));
         if (ket) { baris.push(esc(tanpaTandaBon(ket))); ket = ''; }
         if (dariBon) {
-          return '<div class="kartu entri bisa-ketuk" data-idx="' + idx + '" role="button" tabindex="0">' +
+          return '<div class="kartu entri bisa-ketuk" data-idx="' + idx + '" data-id="' + esc(d.id) + '" role="button" tabindex="0">' +
             '<h3><span>' + esc(judul) + '</span><small>Catatan bon ›</small></h3>' + baris.map(function (x) { return '<p>' + x + '</p>'; }).join('') +
             (admin() ? '<div class="aksi-entri"><button class="tombol kedua" data-ke="#/bon">' + ikon('bon') + 'Ubah lewat Catatan bon</button></div>' : '') + '</div>';
         }
       }
-      return '<div class="kartu entri bisa-ketuk" data-idx="' + idx + '" role="button" tabindex="0">' +
+      return '<div class="kartu entri bisa-ketuk' + (d.menunggu ? ' menunggu' : '') + '" data-idx="' + idx + '" data-id="' + esc(d.id) + '" role="button" tabindex="0">' +
         '<h3><span>' + esc(judul) + '</span><small>' + esc(g('Diisi oleh') || String(g('Timestamp')).slice(0, 10)) + ' ›</small></h3>' +
         baris.map(function (x) { return '<p>' + x + '</p>'; }).join('') +
         (ket ? '<div class="ket">' + esc(ket) + '</div>' : '') +
-        (admin() ? '<div class="aksi-entri"><button class="tombol kedua" data-ubah="1" data-idx="' + idx + '">Ubah</button>' +
-          '<button class="tombol bahaya" data-hapus="1" data-idx="' + idx + '" data-judul="' + esc(judul) + '">Hapus</button></div>' : '') +
+        (d.menunggu ? '<div class="label-tunggu">' + ikon('awan') + 'Perubahan belum terkirim</div>' :
+          (admin() ? '<div class="aksi-entri"><button class="tombol kedua" data-ubah="1" data-idx="' + idx + '">Ubah</button>' +
+          '<button class="tombol bahaya" data-hapus="1" data-idx="' + idx + '" data-judul="' + esc(judul) + '">Hapus</button></div>' : '')) +
         '</div>';
     }).join('');
     if (r.total > r.data.length && r.data.length < 300) html += '<button class="tombol kedua penuh" style="margin-top:12px" data-lebih="1">Tampilkan lebih banyak</button>';
@@ -3333,8 +3614,9 @@
           rinci = bag.join(' · ');
           if (v['Nama'] && namaUnik.indexOf(v['Nama']) < 0) namaUnik.push(v['Nama']);
         }
-        return '<div class="baris-entri" data-idx="' + x.idx + '"><div class="teks"><b>' + esc(nama) + '</b><span class="redup">' + esc(rinci) + '</span></div>' +
-          tombolKelola(x.idx, tglIndo(g.tgl) + ' · ' + nama) + '</div>';
+        return '<div class="baris-entri' + (x.d.menunggu ? ' menunggu' : '') + '" data-idx="' + x.idx + '" data-id="' + esc(x.d.id) + '"><div class="teks"><b>' + esc(nama) + '</b><span class="redup">' +
+          esc(rinci) + (x.d.menunggu ? ' · belum terkirim' : '') + '</span></div>' +
+          (x.d.menunggu ? '' : tombolKelola(x.idx, tglIndo(g.tgl) + ' · ' + nama)) + '</div>';
       }).join('');
       var ringkas = (tab === 'Produksi Suling' ? 'Total ' + total + ' sulingan' : namaUnik.length + ' orang/regu') + (lihatUpah() ? ' · upah ' + rp(totalUpah) : '');
       return '<div class="kartu entri"><h3><span>' + esc(namaHari(g.tgl) + ', ' + tglIndo(g.tgl)) + '</span><small>' + esc(oleh.join(', ')) + '</small></h3>' + baris +
@@ -3375,6 +3657,13 @@
   // ------------------------------------------------------------ layar: antrian
   function layarAntrian() {
     var isi = antrian.length ? antrian.map(function (a) {
+      if (a.aksi) {
+        return '<div class="kartu entri"><h3><span>' + esc(a.label) + (a.data && a.data.tanggal ? ' · ' + esc(tglIndo(a.data.tanggal)) : '') + '</span><small>' +
+          (a.status === 'galat' ? 'Gagal' : 'Menunggu') + '</small></h3>' + (a.ringkas ? '<p class="redup">' + esc(a.ringkas) + '</p>' : '') +
+          (a.galat ? '<div class="galat-kartu" style="margin-top:8px">' + esc(a.galat) + '</div>' : '') +
+          '<div class="aksi-entri"><button class="tombol kedua" data-ulang="' + esc(a.id) + '">Kirim ulang</button>' +
+          '<button class="tombol bahaya" data-hapus-antrian="' + esc(a.id) + '">Hapus</button></div></div>';
+      }
       var tgl = a.nilai['Tanggal'] || a.nilai['Tanggal saring'] || '';
       var info = a.baris ? a.baris.length + ' baris: ' + a.baris.slice(0, 3).map(function (r) { return r['Nama'] || r['Alat suling']; }).join(', ') + (a.baris.length > 3 ? ', …' : '')
         : Object.keys(a.nilai).filter(function (h) { return !/^Tanggal/.test(h); }).slice(0, 3).map(function (h) {
@@ -3395,8 +3684,11 @@
         kirimAntrian().then(layarAntrian);
       }
       if (h && confirm('Hapus catatan ini dari HP? Catatan yang dihapus tidak akan masuk Google Sheet.')) {
+        var dibuang = antrian.filter(function (a) { return a.id === h.dataset.hapusAntrian; })[0];
         antrian = antrian.filter(function (a) { return a.id !== h.dataset.hapusAntrian; });
         simpanAntrian(); layarAntrian();
+        // Perkiraan di HP dari perubahan yang dibuang: muat ulang dari server.
+        if (dibuang && dibuang.aksi) { ringkasanBasi(); segarkanRingkasanBeranda(); }
       }
     });
   }
@@ -3548,7 +3840,8 @@
         (kontak.length ? '<p class="kontak-ringkas">' + (p.hp ? ikon('telepon') + '<span>' + esc(p.hp) + '</span>' +
           (nomorWa(p.hp) ? '<button type="button" class="tombol-wa-kecil" data-wa="' + esc(p.key) + '" aria-label="Chat WhatsApp ' + esc(p.nama) + '">' + ikon('pesan') + 'WhatsApp</button>' : '') : '') +
           (p.email ? ikon('surat') + '<span>' + esc(p.email) + '</span>' : '') + '</p>'
-          : '<p class="redup kontak-kosong">' + (p.adaKontak ? 'Belum ada No HP / email' : 'Kontak belum diisi. Ketuk untuk melengkapi.') + '</p>') + '</div>';
+          : '<p class="redup kontak-kosong">' + (p.adaKontak ? 'Belum ada No HP / email' : 'Kontak belum diisi. Ketuk untuk melengkapi.') + '</p>') +
+        (p.menunggu ? '<div class="label-tunggu">' + ikon('awan') + 'Belum terkirim</div>' : '') + '</div>';
     };
     // penuh = false: hanya daftar yang diganti (saat mengetik di kotak cari, supaya papan ketik tidak tertutup).
     var gambar = function (penuh) {
@@ -3563,26 +3856,31 @@
       var tampil = daftar.filter(cocok);
       var nKontak = daftar.filter(function (p) { return p.hp || p.email; }).length;
       var htmlDaftar = tampil.map(kartu).join('') || '<div class="kosong">' + (cari ? 'Tidak ada pembeli yang cocok dengan "' + esc(cari) + '".' : 'Belum ada pembeli. Ketuk "Tambah pembeli".') + '</div>';
-      if (!penuh && q(el, '#daftar-pembeli')) { q(el, '#daftar-pembeli').innerHTML = htmlDaftar; return; }
-      el.innerHTML = '<div class="angka-grid pembeli-ringkas"><div class="angka"><span>Pembeli</span><b>' + daftar.length + '</b><small>' + nKontak + ' dengan No HP / email</small></div>' +
-        '<div class="angka"><span>Total penjualan</span><b class="panjang">' + esc(rp(data.totalSemua || 0)) + '</b><small>semua catatan Penjualan</small></div></div>' +
+      var htmlRingkas = '<div class="angka"><span>Pembeli</span><b>' + daftar.length + '</b><small>' + nKontak + ' dengan No HP / email</small></div>' +
+        '<div class="angka"><span>Total penjualan</span><b class="panjang">' + esc(rp(data.totalSemua || 0)) + '</b><small>semua catatan Penjualan</small></div>';
+      if (!penuh && q(el, '#daftar-pembeli')) {
+        q(el, '#daftar-pembeli').innerHTML = htmlDaftar;
+        var rk = q(el, '.pembeli-ringkas'); if (rk && rk.innerHTML !== htmlRingkas) rk.innerHTML = htmlRingkas;
+        return;
+      }
+      el.innerHTML = '<div class="angka-grid pembeli-ringkas">' + htmlRingkas + '</div>' +
         '<button class="tombol utama penuh" type="button" id="pembeli-tambah">' + ikon('tambah') + 'Tambah pembeli</button>' +
         '<div class="cari-pembeli">' + ikon('cari') + '<input class="masukan" type="search" id="pembeli-cari" placeholder="Cari nama, kota, No HP, atau email" autocomplete="off"></div>' +
         '<div class="chips pembeli-urut">' + [['total', 'Pembelian terbesar'], ['terakhir', 'Terakhir beli'], ['nama', 'Nama A–Z']].map(function (x) {
           return '<label class="chip"><input type="radio" name="pembeli-urut" value="' + x[0] + '"' + (urut === x[0] ? ' checked' : '') + '><span>' + esc(x[1]) + '</span></label>';
         }).join('') + '</div>' +
         '<div class="kisi-entri" id="daftar-pembeli">' + htmlDaftar + '</div>';
+      var kotakCari = q(el, '#pembeli-cari');
+      if (kotakCari) kotakCari.value = cari;
     };
     var terima = function (r, pesan) {
       if (!r || !r.ok) { toast((r && r.galat) || 'Gagal.', 6000); return false; }
+      if (tungguKelompok('pembeli') && data) return true;   // perubahan di HP belum terkirim
       data = {daftar: r.daftar, totalSemua: r.totalSemua, jenis: r.jenis}; simpan('pembeli', data);
       if (r.daftarBerubah) muatKonfig().catch(function () { /* daftar pilihan diperbarui saat aplikasi dibuka lagi */ });
       if (pesan) toast(pesan, 3000);
-      if (location.hash === '#/pembeli') {
-        gambar(true);
-        var kotakCari = q(el, '#pembeli-cari');
-        if (kotakCari) kotakCari.value = cari;
-      }
+      // Kotak cari tidak dibangun ulang (papan ketik tetap terbuka kalau sedang mengetik).
+      if (location.hash === '#/pembeli') gambar(!q(el, '#daftar-pembeli'));
       return true;
     };
     var muat = function () {
@@ -3640,15 +3938,22 @@
         if (salah.length) return;
         var nilai = {};
         BIDANG_PEMBELI.forEach(function (b) { nilai[b.h] = n[b.h] === undefined ? '' : n[b.h]; });
-        a.disabled = true; a.textContent = 'Menyimpan…';
-        panggil('pembeliSimpan', {id: lama && lama.adaKontak ? lama.id : '', nilai: nilai}).then(function (r) {
-          a.disabled = false; a.textContent = 'Simpan';
-          if (terima(r, 'Data pembeli tersimpan.')) {
-            div.remove();
-            var baru = (data.daftar || []).filter(function (p) { return p.id === r.id; })[0];
-            if (baru) bukaPembeli(baru.key);
-          }
-        }, function (e) { a.disabled = false; a.textContent = 'Simpan'; gagal(e); });
+        var kunciBaru = String(nilai['Nama']).trim().toLowerCase();
+        var kembar = ((data && data.daftar) || []).filter(function (p) { return p.key === kunciBaru && p.adaKontak && p !== lama; })[0];
+        if (kembar) { tandaiSalah([['Nama', '"' + kembar.nama + '" sudah ada di data pembeli. Buka lalu ubah datanya.']], form); return; }
+        // Langsung tersimpan di HP dan dikirim di belakang lewat antrian.
+        var kirim = {id: lama && lama.adaKontak ? lama.id : '', nilai: nilai};
+        if (!kirim.id) kirim.idBaru = idBaru();
+        var p = lama || {key: kunciBaru, id: '', total: 0, trx: 0, satuan: {}, pertama: '', terakhir: '', belumLunas: 0, beli: [], diDaftar: false};
+        p.id = kirim.id || kirim.idBaru; p.nama = nilai['Nama']; p.jenis = nilai['Jenis']; p.kontak = nilai['Nama kontak']; p.hp = nilai['No HP'];
+        p.email = nilai['Email']; p.alamat = nilai['Alamat']; p.web = nilai['Website']; p.catatan = nilai['Catatan']; p.adaKontak = true; p.menunggu = true;
+        if (!lama) { if (!data) data = {daftar: []}; data.daftar.push(p); }
+        simpan('pembeli', data);
+        antriAksi('pembeliSimpan', kirim, {label: lama && lama.adaKontak ? 'Ubah data pembeli' : 'Data pembeli', ringkas: nilai['Nama'], kelompok: 'pembeli'});
+        toast('Data pembeli tersimpan.' + (navigator.onLine ? '' : ' Dikirim saat ada sinyal.'), 3000);
+        div.remove();
+        gambar();
+        bukaPembeli(p.key);
       });
     };
 
@@ -3702,7 +4007,14 @@
         if (aksi === 'ubah') { div.remove(); formPembeli(p); return; }
         if (aksi === 'hapus') {
           if (!confirm('Hapus kontak ' + p.nama + '? Catatan penjualannya tidak ikut terhapus.')) return;
-          panggil('pembeliHapus', {id: p.id}).then(function (r) { if (terima(r, 'Kontak dihapus.')) div.remove(); }, gagal);
+          // Pembeli yang pernah beli tetap ada di daftar (dari catatan Penjualan), hanya kontaknya yang dihapus.
+          if (p.trx > 0) { ['jenis', 'kontak', 'hp', 'email', 'alamat', 'web', 'catatan'].forEach(function (k) { p[k] = ''; }); p.adaKontak = false; p.menunggu = true; }
+          else data.daftar = data.daftar.filter(function (x) { return x !== p; });
+          simpan('pembeli', data);
+          antriAksi('pembeliHapus', {id: p.id}, {label: 'Hapus kontak pembeli', ringkas: p.nama, kelompok: 'pembeli'});
+          toast('Kontak dihapus.', 3000);
+          div.remove();
+          gambar();
         }
       });
     };
@@ -3730,6 +4042,7 @@
       gambar();
     });
     document.getElementById('tombol-muat').addEventListener('click', function () { toast('Memuat ulang…', 1500); muat(); });
+    segarkanLayar = muat;
     gambar(true);
     muat();
   }
@@ -3776,7 +4089,8 @@
           (nomorWa(p.hp) ? '<button type="button" class="tombol-wa-kecil" data-wa="' + esc(p.id) + '" aria-label="Chat WhatsApp ' + esc(p.nama) + '">' + ikon('pesan') + 'WhatsApp</button>' : '') + '</p>'
           : '<p class="redup kontak-kosong">No HP belum diisi</p>') +
         (p.alamat ? '<p class="redup alamat-suplier">' + ikon('peta') + '<span>' + sorot(p.alamat, kata) + '</span></p>' : '') +
-        (p.catatan ? '<p class="redup catatan-suplier">' + sorot(p.catatan, kata) + '</p>' : '') + '</div>';
+        (p.catatan ? '<p class="redup catatan-suplier">' + sorot(p.catatan, kata) + '</p>' : '') +
+        (p.menunggu ? '<div class="label-tunggu">' + ikon('awan') + 'Belum terkirim</div>' : '') + '</div>';
     };
     var gambar = function (penuh) {
       if (!data) return;
@@ -3800,9 +4114,11 @@
     };
     var terima = function (r, pesan) {
       if (!r || !r.ok) { toast((r && r.galat) || 'Gagal.', 6000); return false; }
+      if (tungguKelompok('suplier') && data) return true;   // perubahan di HP belum terkirim
       data = {daftar: r.daftar}; simpan('suplier', data);
       if (pesan) toast(pesan, 3000);
-      if (location.hash === '#/suplier') gambar(true);
+      // Sedang mengetik di kotak cari: hanya daftar yang diganti, papan ketik tidak tertutup.
+      if (location.hash === '#/suplier') gambar(!(document.activeElement && document.activeElement.id === 'suplier-cari'));
       return true;
     };
     var muat = function () {
@@ -3853,11 +4169,23 @@
         if (salah.length) return;
         var nilai = {};
         BIDANG.forEach(function (b) { nilai[b.h] = n[b.h] === undefined ? '' : n[b.h]; });
-        a.disabled = true; a.textContent = 'Menyimpan…';
-        panggil('suplierSimpan', {id: lama ? lama.id : '', nilai: nilai}).then(function (r) {
-          a.disabled = false; a.textContent = 'Simpan';
-          if (terima(r, 'Data supplier tersimpan.')) { div.remove(); if (cariS(r.id)) bukaSuplier(r.id); }
-        }, function (e) { a.disabled = false; a.textContent = 'Simpan'; gagal(e); });
+        var namaK = String(nilai['Nama']).trim().toLowerCase();
+        var kembar = ((data && data.daftar) || []).filter(function (p) { return p !== lama && String(p.nama).trim().toLowerCase() === namaK; })[0];
+        if (kembar) { tandaiSalah([['Nama', '"' + kembar.nama + '" sudah ada di data supplier. Buka lalu ubah datanya.']], form); return; }
+        // Langsung tersimpan di HP dan dikirim di belakang lewat antrian.
+        var kirim = {id: lama ? lama.id : '', nilai: nilai};
+        if (!lama) kirim.idBaru = idBaru();
+        var barang = Array.isArray(nilai['Supplier apa']) ? nilai['Supplier apa'].join(', ') : String(nilai['Supplier apa'] || '');
+        var p = lama || {id: kirim.idBaru};
+        p.nama = nilai['Nama']; p.barang = barang; p.hp = nilai['No HP']; p.alamat = nilai['Alamat']; p.catatan = nilai['Catatan'];
+        p.oleh = akses().nama || ''; p.diubah = ''; p.menunggu = true;
+        if (!lama) { if (!data) data = {daftar: []}; data.daftar.unshift(p); }
+        simpan('suplier', data);
+        antriAksi('suplierSimpan', kirim, {label: lama ? 'Ubah data supplier' : 'Data supplier', ringkas: p.nama, kelompok: 'suplier'});
+        toast('Data supplier tersimpan.' + (navigator.onLine ? '' : ' Dikirim saat ada sinyal.'), 3000);
+        div.remove();
+        gambar(true);
+        bukaSuplier(p.id);
       });
     };
 
@@ -3891,7 +4219,12 @@
         if (aksi === 'ubah') { div.remove(); formSuplier(p); return; }
         if (aksi === 'hapus') {
           tanyaHapus('Supplier', p.nama, function () {
-            panggil('suplierHapus', {id: p.id}).then(function (r) { if (terima(r, 'Supplier dihapus. Isinya tetap ada di tab Log Aplikasi.')) div.remove(); }, gagal);
+            data.daftar = data.daftar.filter(function (x) { return x !== p; });
+            simpan('suplier', data);
+            antriAksi('suplierHapus', {id: p.id}, {label: 'Hapus supplier', ringkas: p.nama, kelompok: 'suplier'});
+            toast('Supplier dihapus. Isinya tetap ada di tab Log Aplikasi.', 3000);
+            div.remove();
+            gambar(true);
           });
         }
       });
@@ -3920,6 +4253,7 @@
       gambar();
     });
     document.getElementById('tombol-muat').addEventListener('click', function () { toast('Memuat ulang…', 1500); muat(); });
+    segarkanLayar = muat;
     gambar(true);
     muat();
   }
@@ -3983,6 +4317,7 @@
             if (b.status === 'Dicicil') rinci.push('dibayar ' + rp(b.dibayar) + ', sisa ' + rp(b.sisa));
             if (b.status === 'Lunas' && b.tglLunas) rinci.push('lunas ' + tglIndo(b.tglLunas).slice(0, 5));
             if (b.sisa > 0 && b.tempo) rinci.push((lewat ? 'lewat jatuh tempo ' : 'jatuh tempo ') + tglIndo(b.tempo).slice(0, 5));
+            if (b.menunggu) rinci.push('belum terkirim');
             return '<div class="baris-entri baris-bon" data-bon="' + esc(b.id) + '" role="button" tabindex="0"><div class="teks"><b>' + esc(b.untuk || 'Bon') + '</b>' +
               '<span class="' + (lewat ? 'merah' : 'redup') + '">' + esc(rinci.join(' · ')) + '</span></div>' + chipStatusBon(b.status) + '<span class="panah">›</span></div>';
           }).join('') +
@@ -3996,7 +4331,7 @@
             esc([hariPendek(j.tgl), j.untuk, j.status].filter(function (x) { return x; }).join(' · ')) + '</span></div>' +
             '<button class="tombol kedua tombol-lunas" type="button" data-jual-lunas="' + esc(j.id) + '">Tandai lunas</button></div>';
         }).join('') + '</div>' : '';
-      el.innerHTML = '<div class="angka-grid bon-ringkas">' + ringkas('Orang ngebon') + ringkas('Kita ngebon') + '</div>' +
+      el.innerHTML = pesanTunggu('bon') + '<div class="angka-grid bon-ringkas">' + ringkas('Orang ngebon') + ringkas('Kita ngebon') + '</div>' +
         '<button class="tombol utama penuh" type="button" id="bon-tambah">' + ikon('tambah') + 'Catat bon baru</button>' +
         '<div class="chips bon-saring">' + [['belum', 'Belum lunas (' + nBelum + ')'], ['lunas', 'Sudah lunas (' + nLunas + ')'], ['semua', 'Semua']].map(function (x) {
           return '<label class="chip"><input type="radio" name="bon-saring" value="' + x[0] + '"' + (saring === x[0] ? ' checked' : '') + '><span>' + esc(x[1]) + '</span></label>';
@@ -4005,6 +4340,8 @@
     };
     var terima = function (r, pesan) {
       if (!r || !r.ok) { toast((r && r.galat) || 'Gagal.', 6000); return false; }
+      // Perubahan bon di HP yang belum terkirim tetap dipakai sampai terkirim.
+      if (tungguKelompok('bon') && data) { if (location.hash === '#/bon') gambar(); return true; }
       data = {bon: r.bon, jual: r.jual, cara: r.cara, kategoriKeluar: r.kategoriKeluar}; simpan('bon', data);
       ringkasanBasi();
       buangAwalan('terbaru.');
@@ -4020,6 +4357,24 @@
       });
     };
     var gagal = function (e) { toast(e.jaringan ? 'Perlu sinyal untuk menyimpan.' : e.message, 5000); };
+    // Perubahan bon langsung tampil di HP (perkiraan, dihitung sama dengan API) dan dikirim di belakang lewat antrian.
+    var hitungBon = function (b) {
+      b.bayar.sort(function (p, q) { return p.tgl < q.tgl ? -1 : p.tgl > q.tgl ? 1 : 0; });
+      b.dibayar = b.bayar.reduce(function (t, p) { return t + p.jumlah; }, 0);
+      b.sisa = Math.max(0, b.jumlah - b.dibayar);
+      b.status = b.sisa <= 0 ? 'Lunas' : (b.dibayar > 0 ? 'Dicicil' : 'Belum lunas');
+      b.tglLunas = b.status === 'Lunas' && b.bayar.length ? b.bayar[b.bayar.length - 1].tgl : '';
+      b.menunggu = true;
+      return b;
+    };
+    var kirimBon = function (aksi, kirim, ubahLokal, pesan, label, ringkas, tab) {
+      if (data) { try { ubahLokal(data); } catch (e) { /* perkiraan saja */ } simpan('bon', data); }
+      antriAksi(aksi, kirim, {label: label, ringkas: ringkas, kelompok: 'bon', tab: tab});
+      ringkasanBasi(); buangAwalan('terbaru.');
+      toast(pesan + (navigator.onLine ? '' : ' Dikirim saat ada sinyal.'), 4000);
+      if (location.hash === '#/bon') gambar();
+    };
+    var cariBon = function (id) { return ((data && data.bon) || []).filter(function (x) { return x.id === id; })[0]; };
 
     // ---- isian bon baru / ubah bon
     var formBon = function (lama, isiAwal) {
@@ -4104,15 +4459,21 @@
           tempo: n['Jatuh tempo'] || '', keterangan: n['Keterangan'] || '', bentuk: bentukForm(),
           kategoriKas: bentukForm() === 'Barang' ? q(div, '[name="n_katkas"]').value : '', masukKas: nilaiRadio(div, 'n_kas') !== 'Tidak'};
         if (lama) data2.id = lama.id; else data2.idBaru = idBaruBon;
-        a.disabled = true; a.textContent = 'Menyimpan…';
-        panggil('bonSimpan', data2).then(function (r) {
-          a.disabled = false; a.textContent = lama ? 'Simpan perubahan' : 'Simpan bon';
-          if (terima(r, lama ? 'Bon sudah diubah.' : 'Bon tersimpan.')) {
-            div.remove();
-            if (data2.arah !== arah) { arah = data2.arah; simpan('bonArah', arah); gambar(); }
-            var t = document.querySelector('.tirai'); if (t && lama) t.remove();
+        div.remove();
+        if (data2.arah !== arah) { arah = data2.arah; simpan('bonArah', arah); }
+        var t = document.querySelector('.tirai'); if (t && lama) t.remove();
+        var isiBon = {tgl: data2.tanggal, arah: data2.arah, nama: data2.nama, untuk: data2.untuk, jumlah: data2.jumlah, tempo: data2.tempo, ket: data2.keterangan,
+          bentuk: data2.bentuk, kategoriKas: data2.kategoriKas};
+        kirimBon('bonSimpan', data2, function (d) {
+          if (lama) {
+            var b = cariBon(lama.id);
+            if (b) { Object.keys(isiBon).forEach(function (k) { b[k] = isiBon[k]; }); if (data2.masukKas) b.masukKas = true; hitungBon(b); }
+          } else {
+            isiBon.id = idBaruBon; isiBon.oleh = akses().nama || ''; isiBon.bayar = [];
+            isiBon.masukKas = !!data2.masukKas && !(data2.arah === 'Kita ngebon' && data2.bentuk === 'Barang');
+            d.bon.unshift(hitungBon(isiBon));
           }
-        }, function (e) { a.disabled = false; a.textContent = lama ? 'Simpan perubahan' : 'Simpan bon'; gagal(e); });
+        }, lama ? 'Bon sudah diubah.' : 'Bon tersimpan.', lama ? 'Ubah bon' : 'Bon baru', data2.nama + ' · ' + rp(data2.jumlah));
       });
     };
 
@@ -4190,18 +4551,22 @@
         if (!lunasMode && !h.salah.length && j > sisa) h.salah.push(['Jumlah (Rp)', 'Lebih dari sisa bon (' + rp(sisa) + ').']);
         tandaiSalah(h.salah, form);
         if (h.salah.length) return;
-        var label = a.textContent;
-        a.disabled = true; a.textContent = 'Menyimpan…';
         var kirim = {idBaru: idBayar, jumlah: j, tanggal: h.nilai['Tanggal'], cara: h.nilai['Cara'], keterangan: h.nilai['Keterangan'] || ''};
         var aksi = satu ? 'bonBayar' : 'bonBayarOrang';
         if (satu) kirim.idBon = sasaran.bon.id; else { kirim.nama = nama; kirim.arah = arahO; }
-        panggil(aksi, kirim).then(function (r) {
-          a.disabled = false; a.textContent = label;
-          if (terima(r, j >= sisa ? 'Bon ' + nama + ' sudah lunas.' : 'Cicilan ' + rp(j) + ' tersimpan. Sisa ' + rp(sisa - j) + '.')) {
-            div.remove();
-            (tutup || []).forEach(function (x) { if (x) x.remove(); });
-          }
-        }, function (e) { a.disabled = false; a.textContent = label; gagal(e); });
+        div.remove();
+        (tutup || []).forEach(function (x) { if (x) x.remove(); });
+        var bayarBaru = function (id, x) { return {id: id, tgl: kirim.tanggal, jumlah: x, cara: kirim.cara || 'Tunai', ket: kirim.keterangan, oleh: akses().nama || ''}; };
+        kirimBon(aksi, kirim, function () {
+          if (satu) { var b = cariBon(sasaran.bon.id); if (b) { b.bayar.push(bayarBaru(idBayar, j)); hitungBon(b); } return; }
+          // Sama dengan API: dibagi ke bon yang paling lama dulu.
+          var tinggal = j;
+          bonTerbuka(nama, arahO).forEach(function (b, i) {
+            if (tinggal <= 0) return;
+            var x = Math.min(b.sisa, tinggal);
+            b.bayar.push(bayarBaru(idBayar + '-' + (i + 1), x)); tinggal -= x; hitungBon(b);
+          });
+        }, j >= sisa ? 'Bon ' + nama + ' sudah lunas.' : 'Cicilan ' + rp(j) + ' tersimpan. Sisa ' + rp(sisa - j) + '.', j >= sisa ? 'Bon lunas' : 'Cicil bon', nama + ' · ' + rp(j));
       });
     };
 
@@ -4261,7 +4626,10 @@
         if (hb) {
           var p = b.bayar.filter(function (x) { return x.id === hb.dataset.hapusBayar; })[0];
           tanyaHapus('Pembayaran bon', b.nama + ' · ' + rp(p.jumlah) + ' · ' + tglIndo(p.tgl), function () {
-            panggil('bonHapus', {jenis: 'bayar', id: p.id}).then(function (r) { if (terima(r, 'Pembayaran dihapus.')) { div.remove(); if (induk) induk.remove(); } }, gagal);
+            div.remove(); if (induk) induk.remove();
+            kirimBon('bonHapus', {jenis: 'bayar', id: p.id}, function () {
+              var x = cariBon(b.id); if (x) { x.bayar = x.bayar.filter(function (y) { return y.id !== p.id; }); hitungBon(x); }
+            }, 'Pembayaran dihapus.', 'Hapus bayar bon', b.nama + ' · ' + rp(p.jumlah));
           });
           return;
         }
@@ -4272,14 +4640,19 @@
         else if (a.dataset.aksi === 'kekas') {
           konfirmasiSederhana('Catat di Kas?', 'Bon ' + b.nama + ' ' + rp(b.jumlah) + ' tanggal ' + tglIndo(b.tgl) + ' dicatat di Kas sebagai ' +
             (b.arah === 'Orang ngebon' ? 'uang keluar (Bon pekerja).' : 'uang masuk (Pinjaman masuk).') + ' Jangan lakukan ini kalau bon ini sudah pernah Mas catat sendiri di Kas.', 'Ya, catat di Kas', function () {
-            panggil('bonSimpan', {id: b.id, arah: b.arah, nama: b.nama, untuk: b.untuk, jumlah: b.jumlah, tanggal: b.tgl, tempo: b.tempo || '', keterangan: b.ket || '',
-              bentuk: b.bentuk, kategoriKas: b.kategoriKas || '', masukKas: true}).then(function (r) { if (terima(r, 'Bon sudah tercatat di Kas.')) div.remove(); }, gagal);
+            div.remove();
+            kirimBon('bonSimpan', {id: b.id, arah: b.arah, nama: b.nama, untuk: b.untuk, jumlah: b.jumlah, tanggal: b.tgl, tempo: b.tempo || '', keterangan: b.ket || '',
+              bentuk: b.bentuk, kategoriKas: b.kategoriKas || '', masukKas: true}, function () {
+              var x = cariBon(b.id); if (x) { x.masukKas = true; x.menunggu = true; }
+            }, 'Bon sudah tercatat di Kas.', 'Bon ke Kas', b.nama + ' · ' + rp(b.jumlah));
           });
         }
         else if (a.dataset.aksi === 'ubah') formBon(b);
         else if (a.dataset.aksi === 'hapus') {
           tanyaHapus('Bon', b.nama + ' · ' + (b.untuk || '') + ' · ' + rp(b.jumlah) + (b.bayar.length ? ' (beserta ' + b.bayar.length + ' pembayarannya)' : ''), function () {
-            panggil('bonHapus', {jenis: 'bon', id: b.id}).then(function (r) { if (terima(r, 'Bon dihapus.')) { div.remove(); if (induk) induk.remove(); } }, gagal);
+            div.remove(); if (induk) induk.remove();
+            kirimBon('bonHapus', {jenis: 'bon', id: b.id}, function (d) { d.bon = d.bon.filter(function (x) { return x.id !== b.id; }); },
+              'Bon dihapus.', 'Hapus bon', b.nama + ' · ' + rp(b.jumlah));
           });
         }
       });
@@ -4293,13 +4666,9 @@
         var j = (data.jual || []).filter(function (x) { return x.id === t.dataset.jualLunas; })[0];
         if (!j) return;
         konfirmasiSederhana('Tandai lunas?', j.nama + ' · ' + rp(j.jumlah) + ' · penjualan ' + tglIndo(j.tgl) + '. Status bayar di tab Penjualan diubah menjadi Lunas.', 'Ya, sudah lunas', function () {
-          t.disabled = true;
-          panggil('ubah', {tab: 'Penjualan', id: j.id, nilai: {'Status bayar': 'Lunas'}}).then(function (r) {
-            if (!r || !r.ok) { t.disabled = false; toast((r && r.galat) || 'Gagal.', 6000); return; }
-            buangAwalan('terbaru.');
-            toast('Penjualan ' + j.nama + ' ditandai lunas.');
-            muat();
-          }, function (e) { t.disabled = false; gagal(e); });
+          kirimBon('ubah', {tab: 'Penjualan', id: j.id, nilai: {'Status bayar': 'Lunas'}}, function (d) {
+            d.jual = (d.jual || []).filter(function (x) { return x.id !== j.id; });
+          }, 'Penjualan ' + j.nama + ' ditandai lunas.', 'Penjualan lunas', j.nama + ' · ' + rp(j.jumlah), 'Penjualan');
         });
         return;
       }
@@ -4314,6 +4683,7 @@
     });
     el.addEventListener('change', function (ev) { if (ev.target.name === 'bon-saring') { saring = ev.target.value; simpan('bonSaring', saring); gambar(); } });
     document.getElementById('tombol-muat').addEventListener('click', function () { toast('Memuat ulang…', 1500); muat(); });
+    segarkanLayar = muat;
     gambar();
     muat();
   }
@@ -4993,6 +5363,7 @@
   // ------------------------------------------------------------ router
   function tampilkan() {
     var tirai = document.querySelector('.tirai'); if (tirai) tirai.remove();
+    segarkanLayar = null; layarBasi = false;
     var h = location.hash || '#/';
     var bagian = h.replace(/^#\/?/, '').split('/');
     if (bagian[0] !== 'tampilan') { drafTampilan = null; namaBaru = null; logoBaru = null; }
@@ -5059,9 +5430,13 @@
     });
   }
 
+  if (sesi && bisaBanyak() && !akses().wajibGanti) {
+    // Satu permintaan untuk config, ringkasan, dan uang (Beranda di bawah memakai permintaan yang sama).
+    konfigJalanAwal = muatSekaligus({konfig: true, ringkasan: true, uang: true});
+  }
   tampilkan();
   if (sesi) {
-    muatKonfig().then(function () {
+    (konfigJalanAwal || muatKonfig()).then(function () {
       var h = location.hash;
       if (!h || h === '#/' || (h.indexOf('#/isi/') === 0 && !document.getElementById('formulir'))) tampilkan();
     }, function () { /* pakai data tersimpan */ });
